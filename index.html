@@ -1,0 +1,659 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>画像仕分け</title>
+<style>
+  :root {
+    --bg: #111214; --panel: #1b1d21; --line: #2c2f35; --text: #e8e8ea; --sub: #9a9ca3;
+    --accent: #6aa9ff; --danger: #ff6b6b; --ok: #5ad19a; --kbd: #2a2d33;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 14px/1.5 -apple-system, "Hiragino Sans", sans-serif; overflow: hidden; }
+  #app { display: grid; grid-template-rows: auto 1fr auto; height: 100vh; }
+  header { display: flex; gap: 12px; align-items: center; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header select, header button { background: var(--kbd); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font: inherit; }
+  header button.on { border-color: var(--accent); color: var(--accent); }
+  #count { font-variant-numeric: tabular-nums; color: var(--sub); }
+  #fname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #badge { color: var(--accent); font-size: 12px; }
+  main { position: relative; display: flex; align-items: center; justify-content: center; min-height: 0; gap: 8px; padding: 8px; }
+  main .pane { flex: 1; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 0; }
+  main img { max-width: 100%; max-height: 100%; object-fit: contain; min-height: 0; }
+  main .cap { font-size: 12px; color: var(--sub); padding: 4px; text-align: center; word-break: break-all; }
+  main .cap b { color: var(--text); }
+  #empty { color: var(--sub); text-align: center; }
+  footer { background: var(--panel); border-top: 1px solid var(--line); padding: 8px 14px; }
+  #slots { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+  .slot { background: var(--kbd); border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; font-size: 13px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .slot b { color: var(--accent); margin-right: 4px; }
+  #help { color: var(--sub); font-size: 12px; }
+  kbd { background: var(--kbd); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; font: 12px ui-monospace, monospace; color: var(--text); }
+  #toast { position: fixed; left: 50%; top: 64px; transform: translateX(-50%); background: #000c; padding: 8px 16px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 9; }
+  #toast.show { opacity: 1; }
+  #toast.del { color: var(--danger); } #toast.mv { color: var(--ok); }
+  #picker { position: fixed; inset: 0; background: #0009; display: none; align-items: flex-start; justify-content: center; padding-top: 12vh; z-index: 8; }
+  #picker.open { display: flex; }
+  #picker .box { width: min(560px, calc(100vw - 32px)); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  #picker input { width: 100%; padding: 12px 14px; font-size: 16px; background: var(--bg); color: var(--text); border: 0; border-bottom: 1px solid var(--line); outline: none; }
+  #plist { max-height: 50vh; overflow: auto; }
+  #plist div { padding: 7px 14px; cursor: pointer; }
+  #plist div.sel { background: var(--accent); color: #000; }
+  #plist div.new { color: var(--ok); }
+  /* 並び替え・命名 */
+  #order { position: absolute; inset: 0; display: flex; flex-direction: column; }
+  #otools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  #otools button, #otools input { background: var(--kbd); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font: inherit; }
+  #otools input[type=text] { width: 200px; } #otools input[type=number] { width: 64px; }
+  #otools .sep { width: 1px; height: 20px; background: var(--line); }
+  #otools #doRename { background: var(--accent); color: #000; border-color: var(--accent); font-weight: 600; }
+  #opreview { color: var(--sub); font-size: 12px; width: 100%; }
+  #grid { flex: 1; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--th, 140px), 1fr)); gap: 10px; padding: 12px; align-content: start; }
+  .cell { position: relative; background: var(--panel); border: 2px solid transparent; border-radius: 8px; padding: 4px; cursor: grab; user-select: none; }
+  .cell img { width: 100%; aspect-ratio: 3 / 4; object-fit: contain; display: block; pointer-events: none; }
+  .cell .no { position: absolute; top: 6px; left: 6px; background: #000b; border-radius: 4px; padding: 0 6px; font-size: 12px; font-weight: 600; }
+  .cell .nm { font-size: 11px; color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+  .cell.sel { border-color: var(--accent); background: #6aa9ff22; }
+  .cell.drop-before { box-shadow: -6px 0 0 -2px var(--ok); }
+  .cell.drop-after { box-shadow: 6px 0 0 -2px var(--ok); }
+  .cell.dragging { opacity: .35; }
+  #star { position: absolute; top: 12px; right: 16px; font-size: 30px; line-height: 1; background: #0008; color: var(--sub); border: 0; border-radius: 10px; padding: 6px 10px; cursor: pointer; }
+  #star.on { color: #ffd34d; }
+  .cell .fv { position: absolute; top: 4px; right: 8px; color: #ffd34d; font-size: 18px; text-shadow: 0 0 4px #000; }
+  .modal { position: fixed; inset: 0; background: #0009; display: none; align-items: flex-start; justify-content: center; padding-top: 14vh; z-index: 8; }
+  .modal.open { display: flex; }
+  .modal .box { width: min(520px, calc(100vw - 32px)); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; display: grid; gap: 12px; }
+  .modal .ttl { font-weight: 600; word-break: break-all; }
+  .modal .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .modal input { flex: 1; min-width: 0; padding: 8px 10px; font-size: 15px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; outline: none; }
+  .modal button { background: var(--kbd); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 12px; font: inherit; cursor: pointer; }
+  .modal button.danger { color: var(--danger); border-color: var(--danger); }
+  .modal .sub, .modal .hint { color: var(--sub); font-size: 12px; }
+  #zoom { position: fixed; inset: 0; background: #000e; display: none; align-items: center; justify-content: center; z-index: 7; cursor: zoom-out; }
+  #zoom.open { display: flex; } #zoom img { max-width: 96vw; max-height: 96vh; object-fit: contain; }
+  #picker .hint { padding: 6px 14px; color: var(--sub); font-size: 12px; border-top: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <select id="folder" title="見るフォルダ"></select>
+    <button id="newBtn" title="フォルダを作る (N)">＋フォルダ</button>
+    <button id="editBtn" title="フォルダ名の変更・削除 (E)">フォルダ編集</button>
+    <button id="orderBtn" title="並び替え・まとめて命名 (R)">並び替え・命名</button>
+    <button id="modeBtn" title="重複チェックモード">重複チェック</button>
+    <button id="simBtn" title="似てる画像チェック">似てる画像</button>
+    <select id="simTh" title="どれくらい似てたら出すか" style="display:none">
+      <option value="4">厳しめ（ほぼ同じだけ）</option>
+      <option value="8" selected>ふつう</option>
+      <option value="12">ゆるめ（雰囲気が近いのも）</option>
+    </select>
+    <button id="sortBtn" title="並び順 (S)">名前順</button>
+    <span id="count"></span>
+    <span id="fname"></span>
+    <span id="badge"></span>
+  </header>
+  <main id="view"><div id="empty">読み込み中…</div></main>
+  <footer>
+    <div id="slots"></div>
+    <div id="help">
+      <kbd>←</kbd><kbd>→</kbd> 切り替え
+      <kbd>D</kbd> ゴミ箱へ
+      <kbd>F</kbd> フォルダを選んで移動（新規作成も）
+      <kbd>1</kbd>〜<kbd>9</kbd> 最近のフォルダへ移動
+      <kbd>Shift</kbd>＋移動/削除 = 同じ作品IDの画像もまとめて
+      <kbd>Z</kbd> 取り消し
+      <kbd>S</kbd> 並び順
+      <kbd>L</kbd> ★お気に入り
+      <kbd>N</kbd> フォルダ作成
+      <kbd>E</kbd> フォルダ編集
+      <kbd>R</kbd> 並び替え・命名
+    </div>
+  </footer>
+</div>
+<div id="picker"><div class="box">
+  <input id="pin" placeholder="フォルダ名を入力（作者名など）… 無ければ Enter で新規作成" autocomplete="off">
+  <div id="plist"></div>
+  <div class="hint"><kbd>↑</kbd><kbd>↓</kbd> 選択　<kbd>Enter</kbd> 移動　<kbd>Shift+Enter</kbd> 同じ作品IDもまとめて　<kbd>Esc</kbd> 閉じる</div>
+</div></div>
+<div id="toast"></div>
+<div id="fedit" class="modal"><div class="box">
+  <div class="ttl">フォルダ編集：<span id="fename"></span></div>
+  <div class="row"><input id="fein" autocomplete="off"><button id="feRename">名前を変更</button></div>
+  <div class="row"><button id="feDelete" class="danger">このフォルダをゴミ箱へ</button><span class="sub">中の画像ごと移動。Z で戻せるよ</span></div>
+  <div class="hint"><kbd>Enter</kbd> 名前を変更　<kbd>Esc</kbd> 閉じる</div>
+</div></div>
+<div id="zoom"><img alt=""></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+
+let folders = [], items = [], idx = 0, mode = "normal", sort = store.get("sort", "name");
+const byName = (a, b) => a.name.localeCompare(b.name, "ja", { numeric: true });
+// S キーで上から順に切り替わる
+const SORTS = {
+  name: ["名前順", byName],
+  new: ["新しい順", (a, b) => b.mtime - a.mtime || byName(a, b)],
+  old: ["古い順", (a, b) => a.mtime - b.mtime || byName(a, b)],
+  big: ["大きい順", (a, b) => b.size - a.size || byName(a, b)],
+  small: ["小さい順", (a, b) => a.size - b.size || byName(a, b)],
+};
+if (sort === "date") sort = "new";
+let recent = store.get("recent", []);
+let picker = { list: [], sel: 0, all: false };
+
+const api = async (url, body) => {
+  const r = await fetch(url, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+};
+const img = (p) => "/img?p=" + encodeURIComponent(p);
+const base = (p) => p.split("/").pop();
+const dirOf = (p) => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
+const mb = (n) => n > 1e6 ? (n / 1e6).toFixed(1) + "MB" : Math.round(n / 1e3) + "KB";
+const FAV = "__fav__";
+const label = (f) => f === "" ? "ピクチャ（直下）" : f === FAV ? "★ お気に入り（全フォルダから）" : f;
+const curFolder = () => ($("folder").value === FAV ? "" : $("folder").value); // 新規フォルダの作成先など
+
+// pixiv 形式 "12345678_p0_master1200.jpg" の作品ID
+const workId = (name) => { const m = name.match(/^(\d{6,})(?:-[0-9a-f]+)?_p\d+/); return m ? m[1] : null; };
+const siblings = (it) => { const w = workId(it.name); return w ? items.filter((x) => workId(x.name) === w) : [it]; };
+
+let toastT;
+function toast(msg, cls = "") {
+  const t = $("toast"); t.textContent = msg; t.className = "show " + cls;
+  clearTimeout(toastT); toastT = setTimeout(() => (t.className = ""), 1400);
+}
+
+async function loadFolders() {
+  const j = await api("/api/folders");
+  folders = j.folders;
+  const cur = store.get("folder", "");
+  const opts = ["", FAV, ...folders];
+  $("folder").innerHTML = opts.map((f) => `<option value="${esc(f)}">${esc(label(f))}</option>`).join("");
+  $("folder").value = opts.includes(cur) ? cur : "";
+  recent = recent.filter((f) => f === "" || folders.includes(f));
+}
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+async function loadItems() {
+  const folder = $("folder").value;
+  store.set("folder", folder);
+  $("view").innerHTML = `<div id="empty">${mode === "dupes" ? "重複を探してるよ…（数が多いと少しかかる）" : "読み込み中…"}</div>`;
+  if (mode === "similar") {
+    const my = ++simSeq;
+    let refresh = simRefresh; simRefresh = false;
+    for (;;) {
+      const j = await api(`/api/similar?folder=${encodeURIComponent(curFolder())}&th=${$("simTh").value}${refresh ? "&refresh=1" : ""}`);
+      refresh = false;
+      if (my !== simSeq || mode !== "similar") return; // 途中でモードを変えた
+      if (j.status === "error") { $("view").innerHTML = `<div id="empty">${esc(j.error)}</div>`; return; }
+      if (j.status === "done") { items = j.pairs; if (j.total > j.pairs.length) toast(`多いので上位 ${j.pairs.length} 組だけ出してるよ`); break; }
+      $("view").innerHTML = `<div id="empty">画像を調べてるよ… ${j.done} / ${j.total || "?"}<br><small>初回だけ時間がかかるよ（2回目からは速い）</small></div>`;
+      await new Promise((r) => setTimeout(r, 700));
+    }
+    if (items.length) toast(`似てるペアが ${items.length} 組あったよ`);
+  } else if (mode === "dupes") {
+    const groups = await api("/api/dupes?folder=" + encodeURIComponent(curFolder()));
+    items = groups.flatMap((g) => g.copies.map((c) => ({ path: c, name: base(c), size: g.size, keep: g.keep })));
+    const total = items.reduce((s, x) => s + x.size, 0);
+    if (items.length) toast(`重複 ${items.length} 枚、消すと ${mb(total)} 空くよ`);
+  } else if (mode === "order") {
+    items = await api("/api/images?folder=" + encodeURIComponent(folder));
+    items.sort((a, b) => a.name.localeCompare(b.name, "ja", { numeric: true }));
+    ord.list = items.slice(); ord.sel.clear(); ord.anchor = -1;
+    renderOrder(); return;
+  } else {
+    items = await api(folder === FAV ? "/api/favs" : "/api/images?folder=" + encodeURIComponent(folder));
+    applySort();
+    if (folder === FAV && !items.length) toast("まだお気に入りは無いよ。画像を見ながら L で付けてね");
+  }
+  idx = Math.min(store.get("idx:" + folder, 0), Math.max(0, items.length - 1));
+  render();
+}
+
+function applySort() {
+  if (!SORTS[sort]) sort = "name";
+  items.sort(SORTS[sort][1]);
+  $("sortBtn").textContent = SORTS[sort][0];
+}
+
+function render() {
+  const v = $("view");
+  $("count").textContent = items.length ? `${idx + 1} / ${items.length}` : "0";
+  if (!items.length) {
+    v.innerHTML = `<div id="empty">${mode === "dupes" ? "このフォルダに重複は無いよ 🎉" : mode === "similar" ? "似てる画像は見つからなかったよ 🎉" : "このフォルダに画像は無いよ"}</div>`;
+    $("fname").textContent = ""; $("badge").textContent = "";
+    renderSlots(); return;
+  }
+  const it = items[idx];
+  store.set("idx:" + $("folder").value, idx);
+  $("fname").textContent = `${it.path}　${mb(it.size)}`;
+  const sib = mode === "normal" ? siblings(it).length : 1;
+  $("badge").textContent = sib > 1 ? `同じ作品ID ${sib}枚（Shiftでまとめて）` : "";
+  if (mode === "dupes") {
+    v.innerHTML = `
+      <div class="pane"><img src="${img(it.keep)}"><div class="cap"><b>残す</b> ${esc(it.keep)}</div></div>
+      <div class="pane"><img src="${img(it.path)}"><div class="cap"><b style="color:var(--danger)">重複（D で削除）</b> ${esc(it.path)}</div></div>`;
+  } else if (mode === "similar") {
+    const pct = Math.round((1 - it.dist / 64) * 100);
+    $("badge").textContent = it.dist === 0 ? "ほぼ同じ画像" : `似てる度 ${pct}%`;
+    const info = (wh, size) => `${wh[0]}×${wh[1]}・${mb(size)}`;
+    v.innerHTML = `
+      <div class="pane"><img src="${img(it.keep)}"><div class="cap"><b>A で削除</b>（${info(it.keepWh, it.keepSize)}）<br>${esc(it.keep)}</div></div>
+      <div class="pane"><img src="${img(it.path)}"><div class="cap"><b>D で削除</b>（${info(it.wh, it.size)}）<br>${esc(it.path)}</div></div>`;
+  } else {
+    v.innerHTML = `<img src="${img(it.path)}" alt=""><button id="star" class="${it.fav ? "on" : ""}" title="お気に入り (L)">${it.fav ? "★" : "☆"}</button>`;
+  }
+  // 先読み
+  for (const k of [1, 2, -1]) { const n = items[idx + k]; if (n) new Image().src = img(n.path); }
+  renderSlots();
+}
+
+function renderSlots() {
+  $("slots").innerHTML = recent.slice(0, 9).map((f, i) => `<span class="slot"><b>${i + 1}</b>${esc(label(f))}</span>`).join("")
+    || `<span class="slot" style="color:var(--sub)"><kbd>F</kbd> でフォルダに移動すると、ここに番号付きで並ぶよ</span>`;
+}
+
+function pushRecent(f) { recent = [f, ...recent.filter((x) => x !== f)].slice(0, 9); store.set("recent", recent); }
+
+function removeFromList(paths) {
+  const set = new Set(paths);
+  items = items.filter((x) => !set.has(x.path) && !(x.keep && set.has(x.keep)));
+  if (idx >= items.length) idx = Math.max(0, items.length - 1);
+  render();
+}
+
+// 操作は順番に1つずつ実行（連打しても取りこぼさない）
+let queue = Promise.resolve();
+function act(fn, needItems = true) {
+  queue = queue.then(async () => {
+    if (needItems && !items.length) return;
+    try { await fn(); } catch (e) { toast("エラー: " + e.message, "del"); }
+  });
+  return queue;
+}
+
+const targets = (all) => (all && mode === "normal" ? siblings(items[idx]) : [items[idx]]);
+
+function trashLeft() {
+  if (mode !== "similar") return;
+  return act(async () => {
+    const p = items[idx].keep;
+    await api("/api/trash", { path: p });
+    undoCount.push(1);
+    toast("左の画像をゴミ箱へ 🗑", "del");
+    removeFromList([p]);
+  });
+}
+
+function trash(all) {
+  return act(async () => {
+    const ts = targets(all);
+    for (const t of ts) await api("/api/trash", { path: t.path });
+    undoCount.push(ts.length);
+    toast(`ゴミ箱へ ${ts.length > 1 ? ts.length + "枚" : ""} 🗑`, "del");
+    removeFromList(ts.map((t) => t.path));
+  });
+}
+
+function moveTo(folder, all) {
+  return act(async () => {
+    const ts = targets(all);
+    if (folder === dirOf(ts[0].path)) { toast("もうそのフォルダにあるよ"); return; }
+    for (const t of ts) await api("/api/move", { path: t.path, folder });
+    undoCount.push(ts.length);
+    pushRecent(folder);
+    if (!folders.includes(folder) && folder !== "") { folders.push(folder); folders.sort(); await loadFolders(); }
+    toast(`→ ${label(folder)} ${ts.length > 1 ? ts.length + "枚" : ""}`, "mv");
+    removeFromList(ts.map((t) => t.path));
+  });
+}
+
+const undoCount = [];
+function undo() {
+  return act(async () => {
+    const n = undoCount.pop() || 1;
+    let last = null;
+    for (let i = 0; i < n; i++) {
+      const j = await api("/api/undo", {});
+      if (!j.ok) { toast(j.msg); break; }
+      last = j.path;
+    }
+    if (!last) return;
+    toast("取り消したよ ↩");
+    await loadFolders();
+    await loadItems();
+    const k = items.findIndex((x) => x.path === last);
+    if (k >= 0 && mode !== "order") { idx = k; render(); }
+  }, false);
+}
+
+// ---- フォルダピッカー ----
+function openPicker(all, create = false) {
+  picker.all = all; picker.sel = 0; picker.create = create;
+  $("pin").placeholder = create
+    ? `新しいフォルダ名（「${label(curFolder())}」の中に作るよ）`
+    : "フォルダ名を入力（作者名など）… 無ければ Enter で新規作成";
+  $("picker").classList.add("open"); $("pin").value = ""; filterPicker(); $("pin").focus();
+}
+function pickerChoose(x, shift) {
+  closePicker();
+  if (picker.create) createFolder(x);
+  else moveTo(x.f, picker.all || shift);
+}
+function createFolder(x) {
+  if (!x.isNew) { toast("そのフォルダはもうあるよ"); return; }
+  return act(async () => {
+    const j = await api("/api/mkdir", { folder: x.f });
+    pushRecent(j.folder);
+    await loadFolders();
+    toast(`フォルダを作ったよ：${j.folder}（${recent.indexOf(j.folder) + 1} キーで移動できる）`, "mv");
+    renderSlots();
+  }, false);
+}
+function closePicker() { $("picker").classList.remove("open"); $("pin").blur(); }
+function score(f, q) {
+  const s = f.toLowerCase(), b = base(f).toLowerCase();
+  if (b === q) return 0; if (b.startsWith(q)) return 1; if (b.includes(q)) return 2; if (s.includes(q)) return 3; return 9;
+}
+function filterPicker() {
+  const q = $("pin").value.trim().toLowerCase();
+  const cur = curFolder();
+  let list = picker.create && !q ? [] : q ? folders.map((f) => [score(f, q), f]).filter((x) => x[0] < 9).sort((a, b) => a[0] - b[0] || a[1].localeCompare(b[1], "ja")).map((x) => x[1])
+               : [...recent, ...folders.filter((f) => !recent.includes(f))];
+  list = list.map((f) => ({ f }));
+  const raw = $("pin").value.trim();
+  if (raw && !folders.some((f) => f.toLowerCase() === raw.toLowerCase() || base(f).toLowerCase() === raw.toLowerCase())) {
+    const newPath = (cur ? cur + "/" : "") + raw.replace(/[\/\\:]/g, "_");
+    list.push({ f: newPath, isNew: true });
+  }
+  if (picker.create) list.sort((a, b) => (b.isNew ? 1 : 0) - (a.isNew ? 1 : 0)); // 新規作成を先頭に
+  picker.list = list; picker.sel = Math.min(picker.sel, Math.max(0, list.length - 1));
+  $("plist").innerHTML = list.map((x, i) => `<div data-i="${i}" class="${i === picker.sel ? "sel" : ""} ${x.isNew ? "new" : ""}">${x.isNew ? "＋ 新しいフォルダ: " : ""}${esc(label(x.f))}</div>`).join("");
+  $("plist").querySelector(".sel")?.scrollIntoView({ block: "nearest" });
+}
+$("pin").addEventListener("input", () => { picker.sel = 0; filterPicker(); });
+$("pin").addEventListener("keydown", (e) => {
+  if (e.isComposing) return;
+  if (e.key === "ArrowDown") { picker.sel = Math.min(picker.sel + 1, picker.list.length - 1); filterPicker(); e.preventDefault(); }
+  else if (e.key === "ArrowUp") { picker.sel = Math.max(picker.sel - 1, 0); filterPicker(); e.preventDefault(); }
+  else if (e.key === "Escape") closePicker();
+  else if (e.key === "Enter") {
+    const x = picker.list[picker.sel]; if (!x) return;
+    pickerChoose(x, e.shiftKey);
+  }
+  e.stopPropagation();
+});
+$("plist").addEventListener("click", (e) => {
+  const d = e.target.closest("[data-i]"); if (!d) return;
+  pickerChoose(picker.list[+d.dataset.i], false);
+});
+$("picker").addEventListener("click", (e) => { if (e.target.id === "picker") closePicker(); });
+
+// ---- 並び替え・まとめて命名 ----
+const ord = { list: [], sel: new Set(), anchor: -1, drag: null };
+const folderName = () => base($("folder").value) || "";
+
+function toggleFav() {
+  if (mode !== "normal") return;
+  return act(async () => {
+    const it = items[idx];
+    const j = await api("/api/fav", { path: it.path, on: !it.fav });
+    it.fav = j.fav;
+    toast(it.fav ? "★ お気に入りに追加" : "☆ お気に入りから外した", it.fav ? "mv" : "");
+    render();
+  });
+}
+
+let simSeq = 0, simRefresh = false;
+function setMode(m) {
+  if (m === "order" && $("folder").value === FAV) { toast("お気に入り一覧では並び替えできないよ（フォルダを選んでね）"); return; }
+  if (m === "similar" && mode !== "similar") simRefresh = true; // 入るたびに新しい画像も調べ直す（計算済みの分はキャッシュで速い）
+  mode = m;
+  $("modeBtn").classList.toggle("on", m === "dupes");
+  $("modeBtn").textContent = m === "dupes" ? "重複チェック中（戻る）" : "重複チェック";
+  $("simBtn").classList.toggle("on", m === "similar");
+  $("simBtn").textContent = m === "similar" ? "似てる画像（戻る）" : "似てる画像";
+  $("simTh").style.display = m === "similar" ? "" : "none";
+  $("orderBtn").classList.toggle("on", m === "order");
+  $("orderBtn").textContent = m === "order" ? "並び替え中（戻る）" : "並び替え・命名";
+  $("help").style.display = $("slots").style.display = m === "order" ? "none" : "";
+  $("sortBtn").style.display = m === "normal" ? "" : "none";
+  loadItems();
+}
+
+function renderOrder() {
+  $("count").textContent = `${ord.list.length}枚`;
+  $("fname").textContent = ""; $("badge").textContent = "";
+  const keepPrefix = document.getElementById("oprefix")?.value;
+  $("view").innerHTML = `
+    <div id="order">
+      <div id="otools">
+        並べ方:
+        <button data-sort="name">名前順</button>
+        <button data-sort="btime">保存した順</button>
+        <button data-sort="mtime">更新した順</button>
+        <button data-sort="size">大きい順</button>
+        <button data-sort="rev">逆順</button>
+        <span class="sep"></span>
+        名前 <input id="oprefix" type="text" placeholder="例: 作品名">
+        開始 <input id="ostart" type="number" min="0" value="1">
+        <button id="doRename">この順番で名前を付ける</button>
+        <span class="sep"></span>
+        大きさ <input id="osize" type="range" min="90" max="320" value="${store.get("th", 140)}">
+        <div id="opreview"></div>
+      </div>
+      <div id="grid"></div>
+    </div>`;
+  $("oprefix").value = keepPrefix ?? folderName();
+  $("grid").style.setProperty("--th", store.get("th", 140) + "px");
+  renderGrid();
+}
+
+function renderGrid() {
+  const g = $("grid"); if (!g) return;
+  if (!ord.list.length) { g.innerHTML = `<div id="empty">このフォルダに画像は無いよ</div>`; updatePreview(); return; }
+  const scroll = g.scrollTop;
+  g.innerHTML = ord.list.map((it, i) => `
+    <div class="cell ${ord.sel.has(it.path) ? "sel" : ""}" draggable="true" data-i="${i}" title="${esc(it.name)}（ダブルクリックで拡大）">
+      <img src="${img(it.path)}" loading="lazy" decoding="async" alt="">
+      <span class="no">${i + 1}</span>${it.fav ? `<span class="fv">★</span>` : ""}
+      <div class="nm">${esc(it.name)}</div>
+    </div>`).join("");
+  g.scrollTop = scroll;
+  updatePreview();
+}
+
+const renameTargets = () => ord.sel.size ? ord.list.filter((x) => ord.sel.has(x.path)) : ord.list;
+function newName(it, i) {
+  const p = $("oprefix").value.trim().replace(/[\/\\:]/g, "_");
+  const start = Math.max(0, parseInt($("ostart").value) || 0);
+  const n = renameTargets().length;
+  const num = String(start + i).padStart(Math.max(3, String(start + n - 1).length), "0");
+  const ext = it.name.slice(it.name.lastIndexOf(".")).toLowerCase();
+  return (p ? p + "_" : "") + num + ext;
+}
+function updatePreview() {
+  const el = $("opreview"); if (!el) return;
+  const t = renameTargets();
+  if (!t.length) { el.textContent = ""; return; }
+  el.textContent = `${ord.sel.size ? `選択中の ${t.length}枚だけ` : `全部 ${t.length}枚`} → ${newName(t[0], 0)}${t.length > 1 ? " 〜 " + newName(t[t.length - 1], t.length - 1) : ""}`
+    + "　｜ クリックで選択（Shift で範囲、⌘ で追加）、ドラッグで並び替え、ダブルクリックで拡大";
+}
+
+function sortOrder(kind) {
+  const cmp = {
+    name: (a, b) => a.name.localeCompare(b.name, "ja", { numeric: true }),
+    btime: (a, b) => a.btime - b.btime || a.name.localeCompare(b.name, "ja", { numeric: true }),
+    mtime: (a, b) => a.mtime - b.mtime || a.name.localeCompare(b.name, "ja", { numeric: true }),
+    size: (a, b) => b.size - a.size || a.name.localeCompare(b.name, "ja", { numeric: true }),
+  }[kind];
+  if (kind === "rev") ord.list.reverse(); else ord.list.sort(cmp);
+  renderGrid();
+}
+
+async function doRename() {
+  const t = renameTargets();
+  if (!t.length) return;
+  const last = t.length - 1;
+  if (!confirm(`${t.length}枚の名前を付け直すよ。\n\n${t[0].name} → ${newName(t[0], 0)}\n${last ? `…\n${t[last].name} → ${newName(t[last], last)}\n` : ""}\nあとから Z で元に戻せるよ。`)) return;
+  await act(async () => {
+    const j = await api("/api/rename_batch", { paths: t.map((x) => x.path), prefix: $("oprefix").value, start: parseInt($("ostart").value) || 0 });
+    undoCount.push(1);
+    toast(`${j.count}枚に名前を付けたよ ✨`, "mv");
+    await loadItems();
+  }, false);
+}
+
+$("view").addEventListener("click", (e) => {
+  if (e.target.id === "star") { e.target.blur(); toggleFav(); return; }
+  if (mode !== "order") return;
+  const sb = e.target.closest("[data-sort]");
+  if (sb) { sortOrder(sb.dataset.sort); sb.blur(); return; }
+  if (e.target.id === "doRename") { e.target.blur(); doRename(); return; }
+  const c = e.target.closest(".cell"); if (!c) return;
+  const i = +c.dataset.i, p = ord.list[i].path;
+  if (e.shiftKey && ord.anchor >= 0) {
+    const [a, b] = [Math.min(ord.anchor, i), Math.max(ord.anchor, i)];
+    for (let k = a; k <= b; k++) ord.sel.add(ord.list[k].path);
+  } else if (e.metaKey || e.ctrlKey) {
+    ord.sel.has(p) ? ord.sel.delete(p) : ord.sel.add(p); ord.anchor = i;
+  } else {
+    const only = ord.sel.size === 1 && ord.sel.has(p);
+    ord.sel.clear(); if (!only) ord.sel.add(p); ord.anchor = i;
+  }
+  renderGrid();
+});
+$("view").addEventListener("dblclick", (e) => {
+  const c = mode === "order" && e.target.closest(".cell"); if (!c) return;
+  $("zoom").querySelector("img").src = img(ord.list[+c.dataset.i].path); $("zoom").classList.add("open");
+});
+$("zoom").addEventListener("click", () => $("zoom").classList.remove("open"));
+$("view").addEventListener("input", (e) => {
+  if (e.target.id === "osize") { store.set("th", +e.target.value); $("grid").style.setProperty("--th", e.target.value + "px"); }
+  else updatePreview();
+});
+
+// ドラッグで並び替え（選択中の画像があればまとめて動かす）
+$("view").addEventListener("dragstart", (e) => {
+  const c = e.target.closest?.(".cell"); if (!c) return;
+  const p = ord.list[+c.dataset.i].path;
+  ord.drag = ord.sel.has(p) ? ord.list.filter((x) => ord.sel.has(x.path)).map((x) => x.path) : [p];
+  e.dataTransfer.effectAllowed = "move";
+  requestAnimationFrame(() => document.querySelectorAll(".cell").forEach((el) => ord.drag.includes(ord.list[+el.dataset.i].path) && el.classList.add("dragging")));
+});
+let dropAt = null;
+$("view").addEventListener("dragover", (e) => {
+  const c = e.target.closest?.(".cell"); if (!c || !ord.drag) return;
+  e.preventDefault();
+  const r = c.getBoundingClientRect(), after = e.clientX > r.left + r.width / 2;
+  document.querySelectorAll(".drop-before,.drop-after").forEach((el) => el.classList.remove("drop-before", "drop-after"));
+  c.classList.add(after ? "drop-after" : "drop-before");
+  dropAt = +c.dataset.i + (after ? 1 : 0);
+  // 端に近づいたら自動スクロール
+  const g = $("grid").getBoundingClientRect();
+  if (e.clientY < g.top + 60) $("grid").scrollTop -= 20; else if (e.clientY > g.bottom - 60) $("grid").scrollTop += 20;
+});
+$("view").addEventListener("drop", (e) => {
+  if (!ord.drag || dropAt === null) return;
+  e.preventDefault();
+  const moving = new Set(ord.drag);
+  const before = ord.list.slice(0, dropAt).filter((x) => !moving.has(x.path));
+  const rest = ord.list.slice(dropAt).filter((x) => !moving.has(x.path));
+  const moved = ord.list.filter((x) => moving.has(x.path));
+  ord.list = [...before, ...moved, ...rest];
+  ord.drag = null; dropAt = null; renderGrid();
+});
+$("view").addEventListener("dragend", () => { ord.drag = null; dropAt = null; renderGrid(); });
+
+// ---- フォルダ編集（名前変更・削除） ----
+function openEdit() {
+  const f = $("folder").value;
+  if (f === "" || f === FAV) { toast("編集したいフォルダを上で選んでね（ピクチャ直下とお気に入りは編集できないよ）"); return; }
+  $("fename").textContent = f; $("fein").value = base(f);
+  $("fedit").classList.add("open"); $("fein").focus(); $("fein").select();
+}
+const closeEdit = () => { $("fedit").classList.remove("open"); $("fein").blur(); };
+function replaceRecent(from, to) {
+  recent = recent.flatMap((f) => f === from || f.startsWith(from + "/") ? (to === null ? [] : [to + f.slice(from.length)]) : [f]);
+  store.set("recent", recent);
+}
+function renameFolder() {
+  const from = $("folder").value, name = $("fein").value.trim();
+  closeEdit();
+  if (!name || name === base(from)) return;
+  return act(async () => {
+    const j = await api("/api/rename_folder", { folder: from, name });
+    undoCount.push(1); replaceRecent(from, j.folder);
+    store.set("folder", j.folder); await loadFolders(); await loadItems();
+    toast(`「${j.folder}」に変更したよ`, "mv");
+  }, false);
+}
+function deleteFolder() {
+  const f = $("folder").value;
+  closeEdit();
+  return act(async () => {
+    const info = await api("/api/delete_folder", { folder: f, confirm_count: -1 });
+    if (!confirm(`「${f}」を中身（${info.count}個のファイル）ごとゴミ箱へ移すよ。\nZ かゴミ箱から戻せるよ。`)) return;
+    const j = await api("/api/delete_folder", { folder: f, confirm_count: info.count });
+    if (!j.ok) { toast("中身が変わったみたい。もう一度やってね"); return; }
+    undoCount.push(1); replaceRecent(f, null);
+    store.set("folder", dirOf(f)); await loadFolders(); await loadItems();
+    toast(`「${f}」をゴミ箱へ 🗑`, "del");
+  }, false);
+}
+$("fein").addEventListener("keydown", (e) => {
+  if (e.isComposing) return;
+  if (e.key === "Enter") renameFolder(); else if (e.key === "Escape") closeEdit();
+  e.stopPropagation();
+});
+$("feRename").addEventListener("click", renameFolder);
+$("feDelete").addEventListener("click", deleteFolder);
+$("fedit").addEventListener("click", (e) => { if (e.target.id === "fedit") closeEdit(); });
+$("editBtn").addEventListener("click", () => { $("editBtn").blur(); openEdit(); });
+
+// ---- キー操作 ----
+document.addEventListener("keydown", (e) => {
+  if ($("picker").classList.contains("open") || ["SELECT", "INPUT"].includes(e.target.tagName) || e.metaKey || e.ctrlKey || e.isComposing) return;
+  const k = e.key.toLowerCase();
+  if ($("fedit").classList.contains("open")) return;
+  if (k === "n") { openPicker(false, true); e.preventDefault(); return; }
+  if (k === "e") { openEdit(); e.preventDefault(); return; }
+  if (k === "r") { setMode(mode === "order" ? "normal" : "order"); return; }
+  if (mode === "order") {
+    if (e.key === "Escape") { if ($("zoom").classList.contains("open")) $("zoom").classList.remove("open"); else if (ord.sel.size) { ord.sel.clear(); renderGrid(); } else setMode("normal"); }
+    else if (k === "z") undo();
+    return;
+  }
+  // 端まで行ったら反対側へループ
+  if (e.key === "ArrowRight" || e.key === " ") { if (items.length) { idx = (idx + 1) % items.length; if (idx === 0) toast("最初に戻ったよ"); render(); } e.preventDefault(); }
+  else if (e.key === "ArrowLeft") { if (items.length) { idx = (idx - 1 + items.length) % items.length; if (idx === items.length - 1) toast("最後尾に移動したよ"); render(); } e.preventDefault(); }
+  else if (k === "d" || e.key === "Backspace" || e.key === "Delete") { trash(e.shiftKey); e.preventDefault(); }
+  else if (k === "f" || e.key === "/") { if (mode === "normal" && items.length) openPicker(e.shiftKey); e.preventDefault(); }
+  else if (k === "z") undo();
+  else if (k === "a") trashLeft();
+  else if (k === "l") toggleFav();
+  else if (k === "s" && mode === "normal") { const ks = Object.keys(SORTS); sort = ks[(ks.indexOf(sort) + 1) % ks.length]; store.set("sort", sort); toast("並び順: " + SORTS[sort][0]); const cur = items[idx]; applySort(); idx = Math.max(0, items.indexOf(cur)); render(); }
+  else if (/^Digit[1-9]$/.test(e.code) && mode === "normal") { const f = recent[+e.code.slice(5) - 1]; if (f !== undefined) moveTo(f, e.shiftKey); }
+});
+
+$("folder").addEventListener("change", () => { $("folder").blur(); loadItems(); });
+$("simBtn").addEventListener("click", () => { $("simBtn").blur(); setMode(mode === "similar" ? "normal" : "similar"); });
+$("simTh").addEventListener("change", () => { $("simTh").blur(); loadItems(); });
+$("modeBtn").addEventListener("click", () => { $("modeBtn").blur(); setMode(mode === "dupes" ? "normal" : "dupes"); });
+$("orderBtn").addEventListener("click", () => { $("orderBtn").blur(); setMode(mode === "order" ? "normal" : "order"); });
+$("newBtn").addEventListener("click", () => { $("newBtn").blur(); openPicker(false, true); });
+$("sortBtn").addEventListener("click", () => { $("sortBtn").blur(); document.dispatchEvent(new KeyboardEvent("keydown", { key: "s" })); });
+
+(async () => { await loadFolders(); await loadItems(); })().catch((e) => ($("view").innerHTML = `<div id="empty">サーバーに繋がらない: ${esc(e.message)}</div>`));
+</script>
+</body>
+</html>
