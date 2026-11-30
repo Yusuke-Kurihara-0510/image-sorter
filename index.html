@@ -73,6 +73,19 @@
   .modal .sub, .modal .hint { color: var(--sub); font-size: 12px; }
   #zoom { position: fixed; inset: 0; background: #000e; display: none; align-items: center; justify-content: center; z-index: 7; cursor: zoom-out; }
   #zoom.open { display: flex; } #zoom img { max-width: 96vw; max-height: 96vh; object-fit: contain; }
+  /* 並び替え画面の下：ドラッグで移動できるフォルダ */
+  #odrop { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 8px 12px; background: var(--panel); border-top: 1px solid var(--line); }
+  #odrop .dl { color: var(--sub); font-size: 12px; }
+  .dslot { background: var(--kbd); border: 1px dashed var(--sub); border-radius: 8px; padding: 8px 12px; min-width: 100px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: transform .08s; }
+  .dslot b { color: var(--accent); margin-right: 6px; }
+  .dslot.other { color: var(--sub); cursor: pointer; }
+  .dslot.cur { opacity: .35; }
+  .dslot.over { border: 1px solid var(--ok); background: #5ad19a33; color: var(--ok); transform: scale(1.06); }
+  main video { max-width: 100%; max-height: 100%; min-height: 0; background: #000; }
+  .cell video { width: 100%; aspect-ratio: 3 / 4; object-fit: contain; display: block; pointer-events: none; background: #000; }
+  .cell .vd { position: absolute; bottom: 26px; left: 8px; background: #000b; border-radius: 4px; padding: 0 6px; font-size: 11px; }
+  #zoom video { max-width: 96vw; max-height: 90vh; }
+  .novid { color: var(--sub); text-align: center; padding: 40px; }
   #picker .hint { padding: 6px 14px; color: var(--sub); font-size: 12px; border-top: 1px solid var(--line); }
 </style>
 </head>
@@ -125,7 +138,7 @@
   <div class="row"><button id="feDelete" class="danger">このフォルダをゴミ箱へ</button><span class="sub">中の画像ごと移動。Z で戻せるよ</span></div>
   <div class="hint"><kbd>Enter</kbd> 名前を変更　<kbd>Esc</kbd> 閉じる</div>
 </div></div>
-<div id="zoom"><img alt=""></div>
+<div id="zoom"></div>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -156,6 +169,15 @@ const api = async (url, body) => {
   return j;
 };
 const img = (p) => "/img?p=" + encodeURIComponent(p);
+const isVid = (p) => /\.(mp4|m4v|mov|webm|mkv|avi|wmv|flv|mpe?g|3gp)$/i.test(p);
+// 画像なら <img>、動画なら <video>
+const media = (p, vattr = 'controls preload="metadata"') => isVid(p) ? `<video src="${img(p)}" ${vattr} playsinline></video>` : `<img src="${img(p)}" alt="">`;
+// 再生できない形式（avi など）は案内を出す。移動・削除はふつうにできる
+function watchVideos(root) {
+  root.querySelectorAll("video").forEach((v) => v.addEventListener("error", () => {
+    v.outerHTML = `<div class="novid">このブラウザでは再生できない形式だよ<br><small>（移動・削除はできる）</small></div>`;
+  }));
+}
 const base = (p) => p.split("/").pop();
 const dirOf = (p) => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
 const mb = (n) => n > 1e6 ? (n / 1e6).toFixed(1) + "MB" : Math.round(n / 1e3) + "KB";
@@ -267,7 +289,7 @@ function render() {
   const v = $("view");
   $("count").textContent = items.length ? `${idx + 1} / ${items.length}` : "0";
   if (!items.length) {
-    v.innerHTML = `<div id="empty">${mode === "dupes" ? "このフォルダに重複は無いよ 🎉" : mode === "similar" ? "似てる画像は見つからなかったよ 🎉" : "このフォルダに画像は無いよ"}</div>`;
+    v.innerHTML = `<div id="empty">${mode === "dupes" ? "このフォルダに重複は無いよ 🎉" : mode === "similar" ? "似てる画像は見つからなかったよ 🎉" : "このフォルダに画像・動画は無いよ"}</div>`;
     $("fname").textContent = ""; $("badge").textContent = "";
     renderSlots(); return;
   }
@@ -279,8 +301,8 @@ function render() {
     : mode === "normal" && sort === "sim" && it.simPrev != null ? `前の画像と似てる度 ${it.simPrev}%` : "";
   if (mode === "dupes") {
     v.innerHTML = `
-      <div class="pane"><img src="${img(it.keep)}"><div class="cap"><b>残す</b> ${esc(it.keep)}</div></div>
-      <div class="pane"><img src="${img(it.path)}"><div class="cap"><b style="color:var(--danger)">重複（D で削除）</b> ${esc(it.path)}</div></div>`;
+      <div class="pane">${media(it.keep)}<div class="cap"><b>残す</b> ${esc(it.keep)}</div></div>
+      <div class="pane">${media(it.path)}<div class="cap"><b style="color:var(--danger)">重複（D で削除）</b> ${esc(it.path)}</div></div>`;
   } else if (mode === "similar") {
     const pct = Math.round((1 - it.dist / 64) * 100);
     $("badge").textContent = it.dist === 0 ? "ほぼ同じ画像" : `似てる度 ${pct}%`;
@@ -289,10 +311,11 @@ function render() {
       <div class="pane"><img src="${img(it.keep)}"><div class="cap"><b>A で削除</b>（${info(it.keepWh, it.keepSize)}）<br>${esc(it.keep)}</div></div>
       <div class="pane"><img src="${img(it.path)}"><div class="cap"><b>D で削除</b>（${info(it.wh, it.size)}）<br>${esc(it.path)}</div></div>`;
   } else {
-    v.innerHTML = `<img src="${img(it.path)}" alt=""><button id="star" class="${it.fav ? "on" : ""}" title="お気に入り (L)">${it.fav ? "★" : "☆"}</button>`;
+    v.innerHTML = `${media(it.path, "controls autoplay loop")}<button id="star" class="${it.fav ? "on" : ""}" title="お気に入り (L)">${it.fav ? "★" : "☆"}</button>`;
   }
-  // 先読み
-  for (const k of [1, 2, -1]) { const n = items[idx + k]; if (n) new Image().src = img(n.path); }
+  watchVideos(v);
+  // 先読み（画像だけ）
+  for (const k of [1, 2, -1]) { const n = items[idx + k]; if (n && !isVid(n.path)) new Image().src = img(n.path); }
   renderSlots();
 }
 
@@ -377,7 +400,7 @@ function undo() {
 
 // ---- フォルダピッカー ----
 function openPicker(all, create = false) {
-  picker.all = all; picker.sel = 0; picker.create = create;
+  picker.all = all; picker.sel = 0; picker.create = create; picker.paths = null;
   $("pin").placeholder = create
     ? `新しいフォルダ名（「${label(curFolder())}」の中に作るよ）`
     : "フォルダ名を入力（作者名など）… 無ければ Enter で新規作成";
@@ -386,6 +409,7 @@ function openPicker(all, create = false) {
 function pickerChoose(x, shift) {
   closePicker();
   if (picker.create) createFolder(x);
+  else if (picker.paths) moveOrder(x.f, picker.paths);
   else moveTo(x.f, picker.all || shift);
 }
 function createFolder(x) {
@@ -491,11 +515,42 @@ function renderOrder() {
         <div id="opreview"></div>
       </div>
       <div id="grid"></div>
+      <div id="odrop"></div>
     </div>`;
   $("oprefix").value = keepPrefix ?? folderName();
   $("grid").style.setProperty("--th", store.get("th", 140) + "px");
   renderGrid();
+  renderDrop();
 }
+
+// 下に並ぶフォルダ（通常画面の 1〜9 と同じ番号）。画像をドラッグして落とすと移動
+function renderDrop() {
+  const el = $("odrop"); if (!el) return;
+  const cur = $("folder").value, slots = recent.slice(0, 9);
+  el.innerHTML = `<span class="dl">ドラッグで移動 →</span>`
+    + (slots.length ? slots.map((f, i) => `<div class="dslot ${f === cur ? "cur" : ""}" data-f="${esc(f)}" title="${esc(label(f))}"><b>${i + 1}</b>${esc(label(f))}</div>`).join("")
+      : `<span class="dl">（通常画面で F を使って移動したフォルダがここに並ぶよ）</span>`)
+    + `<div class="dslot other" data-f="__pick__" title="フォルダを選ぶ・新しく作る">＋ 他のフォルダ…</div>`;
+}
+
+function moveOrder(folder, paths) {
+  return act(async () => {
+    if (folder === $("folder").value) { toast("もうそのフォルダにあるよ"); return; }
+    for (const p of paths) await api("/api/move", { path: p, folder });
+    undoCount.push(paths.length);
+    // 新しいフォルダは末尾に足す（いま並んでる番号は動かさない）
+    if (!recent.includes(folder)) { recent = [...recent.slice(0, 8), folder]; store.set("recent", recent); }
+    if (folder !== "" && !folders.includes(folder)) await loadFolders();
+    const gone = new Set(paths);
+    ord.list = ord.list.filter((x) => !gone.has(x.path));
+    items = items.filter((x) => !gone.has(x.path));
+    paths.forEach((p) => ord.sel.delete(p));
+    $("count").textContent = `${ord.list.length}枚`;
+    toast(`→ ${label(folder)} ${paths.length}枚`, "mv");
+    renderGrid(); renderDrop();
+  }, false);
+}
+const selectedPaths = () => ord.list.filter((x) => ord.sel.has(x.path)).map((x) => x.path);
 
 function renderGrid() {
   const g = $("grid"); if (!g) return;
@@ -503,7 +558,7 @@ function renderGrid() {
   const scroll = g.scrollTop;
   g.innerHTML = ord.list.map((it, i) => `
     <div class="cell ${ord.sel.has(it.path) ? "sel" : ""}" draggable="true" data-i="${i}" title="${esc(it.name)}（ダブルクリックで拡大）">
-      <img src="${img(it.path)}" loading="lazy" decoding="async" alt="">
+      ${isVid(it.path) ? `<video src="${img(it.path)}#t=0.5" preload="metadata" muted playsinline></video><span class="vd">▶ 動画</span>` : `<img src="${img(it.path)}" loading="lazy" decoding="async" alt="">`}
       <span class="no">${i + 1}</span>${it.fav ? `<span class="fv">★</span>` : ""}
       <div class="nm">${esc(it.name)}</div>
     </div>`).join("");
@@ -525,7 +580,7 @@ function updatePreview() {
   const t = renameTargets();
   if (!t.length) { el.textContent = ""; return; }
   el.textContent = `${ord.sel.size ? `選択中の ${t.length}枚だけ` : `全部 ${t.length}枚`} → ${newName(t[0], 0)}${t.length > 1 ? " 〜 " + newName(t[t.length - 1], t.length - 1) : ""}`
-    + "　｜ クリックで選択（Shift で範囲、⌘ で追加）、ドラッグで並び替え、ダブルクリックで拡大";
+    + "　｜ クリックで選択（Shift で範囲、⌘ で追加）、ドラッグで並び替え、下のフォルダに落とすと移動（選択して 1〜9 でも）、ダブルクリックで拡大";
 }
 
 function sortOrder(kind) {
@@ -573,9 +628,10 @@ $("view").addEventListener("click", (e) => {
 });
 $("view").addEventListener("dblclick", (e) => {
   const c = mode === "order" && e.target.closest(".cell"); if (!c) return;
-  $("zoom").querySelector("img").src = img(ord.list[+c.dataset.i].path); $("zoom").classList.add("open");
+  $("zoom").innerHTML = media(ord.list[+c.dataset.i].path, "controls autoplay loop"); watchVideos($("zoom")); $("zoom").classList.add("open");
 });
-$("zoom").addEventListener("click", () => $("zoom").classList.remove("open"));
+const closeZoom = () => { $("zoom").classList.remove("open"); $("zoom").innerHTML = ""; };
+$("zoom").addEventListener("click", (e) => { if (e.target.tagName !== "VIDEO") closeZoom(); });
 $("view").addEventListener("input", (e) => {
   if (e.target.id === "osize") { store.set("th", +e.target.value); $("grid").style.setProperty("--th", e.target.value + "px"); }
   else updatePreview();
@@ -590,11 +646,15 @@ $("view").addEventListener("dragstart", (e) => {
   requestAnimationFrame(() => document.querySelectorAll(".cell").forEach((el) => ord.drag.includes(ord.list[+el.dataset.i].path) && el.classList.add("dragging")));
 });
 let dropAt = null;
+const clearMarks = () => document.querySelectorAll(".drop-before,.drop-after,.dslot.over").forEach((el) => el.classList.remove("drop-before", "drop-after", "over"));
 $("view").addEventListener("dragover", (e) => {
-  const c = e.target.closest?.(".cell"); if (!c || !ord.drag) return;
+  if (!ord.drag) return;
+  const ds = e.target.closest?.(".dslot");
+  if (ds) { e.preventDefault(); clearMarks(); ds.classList.add("over"); dropAt = null; return; }
+  const c = e.target.closest?.(".cell"); if (!c) { clearMarks(); dropAt = null; return; }
   e.preventDefault();
   const r = c.getBoundingClientRect(), after = e.clientX > r.left + r.width / 2;
-  document.querySelectorAll(".drop-before,.drop-after").forEach((el) => el.classList.remove("drop-before", "drop-after"));
+  clearMarks();
   c.classList.add(after ? "drop-after" : "drop-before");
   dropAt = +c.dataset.i + (after ? 1 : 0);
   // 端に近づいたら自動スクロール
@@ -602,6 +662,13 @@ $("view").addEventListener("dragover", (e) => {
   if (e.clientY < g.top + 60) $("grid").scrollTop -= 20; else if (e.clientY > g.bottom - 60) $("grid").scrollTop += 20;
 });
 $("view").addEventListener("drop", (e) => {
+  const ds = e.target.closest?.(".dslot");
+  if (ds && ord.drag) {
+    e.preventDefault();
+    const paths = ord.drag; ord.drag = null; clearMarks();
+    if (ds.dataset.f === "__pick__") { openPicker(false); picker.paths = paths; } else moveOrder(ds.dataset.f, paths);
+    return;
+  }
   if (!ord.drag || dropAt === null) return;
   e.preventDefault();
   const moving = new Set(ord.drag);
@@ -611,7 +678,12 @@ $("view").addEventListener("drop", (e) => {
   ord.list = [...before, ...moved, ...rest];
   ord.drag = null; dropAt = null; renderGrid();
 });
-$("view").addEventListener("dragend", () => { ord.drag = null; dropAt = null; renderGrid(); });
+$("view").addEventListener("dragend", () => { ord.drag = null; dropAt = null; clearMarks(); renderGrid(); });
+$("view").addEventListener("click", (e) => {
+  const ds = mode === "order" && e.target.closest(".dslot.other"); if (!ds) return;
+  if (!ord.sel.size) { toast("先に画像を選んでね（またはここにドラッグ）"); return; }
+  openPicker(false); picker.paths = selectedPaths();
+});
 
 // ---- フォルダ編集（名前変更・削除） ----
 function openEdit() {
@@ -668,8 +740,14 @@ document.addEventListener("keydown", (e) => {
   if (k === "e") { openEdit(); e.preventDefault(); return; }
   if (k === "r") { setMode(mode === "order" ? "normal" : "order"); return; }
   if (mode === "order") {
-    if (e.key === "Escape") { if ($("zoom").classList.contains("open")) $("zoom").classList.remove("open"); else if (ord.sel.size) { ord.sel.clear(); renderGrid(); } else setMode("normal"); }
+    if (e.key === "Escape") { if ($("zoom").classList.contains("open")) closeZoom(); else if (ord.sel.size) { ord.sel.clear(); renderGrid(); } else setMode("normal"); }
     else if (k === "z") undo();
+    else if (/^Digit[1-9]$/.test(e.code)) {
+      const f = recent[+e.code.slice(5) - 1];
+      if (f === undefined) return;
+      if (!ord.sel.size) { toast("先に画像を選んでね（クリックで選択）"); return; }
+      moveOrder(f, selectedPaths());
+    }
     return;
   }
   // 端まで行ったら反対側へループ

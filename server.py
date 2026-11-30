@@ -24,6 +24,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 LOG = os.environ.get("SORTER_LOG") or os.path.join(HERE, "actions.log")
 PORT = int(os.environ.get("SORTER_PORT", 8765))
 EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".bmp", ".heic", ".tif", ".tiff"}
+VEXT = {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".wmv", ".flv", ".mpg", ".mpeg", ".3gp"}
+MEDIA = EXT | VEXT  # 一覧・移動・重複チェックは動画も対象。似てる画像は画像だけ
+for _t, _e in (("video/mp4", ".m4v"), ("video/x-matroska", ".mkv"), ("video/webm", ".webm"), ("video/x-msvideo", ".avi")):
+    mimetypes.add_type(_t, _e)
 
 undo_stack = []  # [(kind, src, dst)]
 
@@ -83,7 +87,7 @@ def list_favs():
         ds[:] = sorted(d for d in ds if not is_skipped_dir(os.path.join(r, d)))
         for f in fs:
             p = os.path.join(r, f)
-            if os.path.splitext(f)[1].lower() in EXT and not f.startswith(".") and is_fav(p):
+            if os.path.splitext(f)[1].lower() in MEDIA and not f.startswith(".") and is_fav(p):
                 st = os.stat(p)
                 out.append({"path": rel(p), "name": f, "size": st.st_size, "mtime": st.st_mtime,
                             "btime": getattr(st, "st_birthtime", st.st_mtime), "fav": True})
@@ -149,7 +153,7 @@ def list_images(folder):
     items = []
     for name in os.listdir(d):
         p = os.path.join(d, name)
-        if os.path.isfile(p) and os.path.splitext(name)[1].lower() in EXT and not name.startswith("."):
+        if os.path.isfile(p) and os.path.splitext(name)[1].lower() in MEDIA and not name.startswith("."):
             st = os.stat(p)
             items.append({"path": rel(p), "name": name, "size": st.st_size, "mtime": st.st_mtime,
                           "btime": getattr(st, "st_birthtime", st.st_mtime), "fav": is_fav(p)})
@@ -168,7 +172,7 @@ def find_dupes(folder):
     for r, ds, fs in os.walk(start):
         ds[:] = [d for d in ds if not is_skipped_dir(os.path.join(r, d))]
         for f in fs:
-            if os.path.splitext(f)[1].lower() in EXT and not f.startswith("."):
+            if os.path.splitext(f)[1].lower() in MEDIA and not f.startswith("."):
                 p = os.path.join(r, f)
                 bysize[os.path.getsize(p)].append(p)
     groups = []
@@ -319,6 +323,7 @@ def folder_hashes(folder):
         paths = [os.path.join(ROOT, x["path"]) for x in list_favs()]
     else:
         paths = [os.path.join(ROOT, x["path"]) for x in list_images(folder)]
+    paths = [p for p in paths if os.path.splitext(p)[1].lower() in EXT]
     return {rel(p): format(h, "016x") for p, h, _, _, _ in hash_paths(paths)}
 
 
@@ -393,6 +398,45 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_file(self, p):
+        """ファイルを少しずつ送る。動画のシーク（Range）にも対応"""
+        size = os.path.getsize(p)
+        start, end, code = 0, size - 1, 200
+        m = re.match(r"bytes=(\d*)-(\d*)$", self.headers.get("Range", ""))
+        if m and (m.group(1) or m.group(2)):
+            if m.group(1):
+                start = int(m.group(1))
+                end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+            else:
+                start = max(0, size - int(m.group(2)))
+            if start > end:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            code = 206
+        self.send_response(code)
+        self.send_header("Content-Type", mimetypes.guess_type(p)[0] or "application/octet-stream")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "no-store")
+        if code == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        try:
+            with open(p, "rb") as f:
+                f.seek(start)
+                left = end - start + 1
+                while left > 0:
+                    chunk = f.read(min(1 << 20, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # 動画を次に切り替えると途中で切られるのは普通
+
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         q = dict(urllib.parse.parse_qsl(u.query))
@@ -413,10 +457,7 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/api/dupes":
                 return self.send(200, find_dupes(q.get("folder", "")))
             if u.path == "/img":
-                p = safe(q["p"])
-                with open(p, "rb") as f:
-                    data = f.read()
-                return self.send(200, data, mimetypes.guess_type(p)[0] or "application/octet-stream")
+                return self.send_file(safe(q["p"]))
         except FileNotFoundError:
             return self.send(404, {"error": "見つからない"})
         except Exception as e:
