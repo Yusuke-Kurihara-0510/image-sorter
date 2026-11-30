@@ -50,7 +50,8 @@
   #otools .sep { width: 1px; height: 20px; background: var(--line); }
   #otools #doRename { background: var(--accent); color: #000; border-color: var(--accent); font-weight: 600; }
   #opreview { color: var(--sub); font-size: 12px; width: 100%; }
-  #grid { flex: 1; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--th, 140px), 1fr)); gap: 10px; padding: 12px; align-content: start; }
+  #gwrap { flex: 1; position: relative; min-height: 0; }
+  #grid { position: absolute; inset: 0; overflow: auto; scrollbar-width: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--th, 140px), 1fr)); gap: 10px; padding: 12px; align-content: start; }
   .cell { position: relative; background: var(--panel); border: 2px solid transparent; border-radius: 8px; padding: 4px; cursor: grab; user-select: none; }
   .cell img { width: 100%; aspect-ratio: 3 / 4; object-fit: contain; display: block; pointer-events: none; }
   .cell .no { position: absolute; top: 6px; left: 6px; background: #000b; border-radius: 4px; padding: 0 6px; font-size: 12px; font-weight: 600; }
@@ -93,6 +94,22 @@
   .cell .vd { position: absolute; bottom: 26px; left: 8px; background: #000b; border-radius: 4px; padding: 0 6px; font-size: 11px; }
   #zoom video { max-width: 96vw; max-height: 90vh; }
   .novid { color: var(--sub); text-align: center; padding: 40px; }
+  #grid::-webkit-scrollbar { display: none; }
+  /* スクロールした時だけ出て、ゆっくり消えるスクロールバー */
+  #sbar { position: absolute; top: 4px; bottom: 4px; right: 2px; width: 12px; opacity: 0; transition: opacity .9s; }
+  #sbar.show, #sbar:hover, #sbar.drag { opacity: 1; transition: opacity .15s; }
+  #sbar div { position: absolute; left: 3px; right: 3px; border-radius: 5px; background: #ffffff55; cursor: grab; }
+  #sbar:hover div, #sbar.drag div { background: #ffffffa0; left: 1px; right: 1px; }
+  .dslot.trash { color: var(--danger); border-color: #ff6b6b66; }
+  .dslot.trash.over { border-color: var(--danger); background: #ff6b6b33; color: var(--danger); }
+  .slot.edit { cursor: pointer; color: var(--sub); }
+  .slot.edit:hover { color: var(--text); border-color: var(--sub); }
+  .srow { display: grid; grid-template-columns: 22px 1fr auto auto auto auto; gap: 6px; align-items: center; }
+  .srow b { color: var(--accent); text-align: center; }
+  .srow .sn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .srow .sn.empty { color: var(--sub); }
+  .srow button { padding: 4px 9px !important; }
+  #spinRow input { flex: none; width: auto; }
   #picker .hint { padding: 6px 14px; color: var(--sub); font-size: 12px; border-top: 1px solid var(--line); }
 </style>
 </head>
@@ -140,6 +157,12 @@
   <div class="hint"><kbd>↑</kbd><kbd>↓</kbd> 選択　<kbd>Enter</kbd> 移動　<kbd>Shift+Enter</kbd> 同じ作品IDもまとめて　<kbd>Esc</kbd> 閉じる</div>
 </div></div>
 <div id="toast"></div>
+<div id="sedit" class="modal"><div class="box">
+  <div class="ttl">1〜9 キーのフォルダ</div>
+  <div id="srows" style="display:grid;gap:6px"></div>
+  <label class="row sub" id="spinRow"><input type="checkbox" id="spin"><span style="flex:1;min-width:0">番号を固定する（使ったフォルダを 1 番に動かさない。新しいフォルダは空いてる番号へ）</span></label>
+  <div class="hint">↑↓ で番号を入れ替え　「変更」で別のフォルダに　<kbd>Esc</kbd> 閉じる</div>
+</div></div>
 <div id="fedit" class="modal"><div class="box">
   <div class="ttl">フォルダ編集：<span id="fename"></span></div>
   <div class="row"><input id="fein" autocomplete="off"><button id="feRename">名前を変更</button></div>
@@ -339,11 +362,53 @@ function render() {
 }
 
 function renderSlots() {
-  $("slots").innerHTML = recent.slice(0, 9).map((f, i) => `<span class="slot"><b>${i + 1}</b>${esc(label(f))}</span>`).join("")
-    || `<span class="slot" style="color:var(--sub)"><kbd>F</kbd> でフォルダに移動すると、ここに番号付きで並ぶよ</span>`;
+  $("slots").innerHTML = (recent.slice(0, 9).map((f, i) => `<span class="slot"><b>${i + 1}</b>${esc(label(f))}</span>`).join("")
+    || `<span class="slot" style="color:var(--sub)"><kbd>F</kbd> でフォルダに移動すると、ここに番号付きで並ぶよ</span>`)
+    + `<span class="slot edit" id="slotEdit" title="1〜9 の割り当てを変える">✎ 番号を編集</span>`;
 }
 
-function pushRecent(f) { recent = [f, ...recent.filter((x) => x !== f)].slice(0, 9); store.set("recent", recent); }
+// 使ったフォルダを 1 番へ（番号を固定してるときは、無ければ末尾に足すだけ）
+function pushRecent(f) {
+  if (store.get("pinSlots", false)) { if (!recent.includes(f)) recent = [...recent.slice(0, 8), f]; }
+  else recent = [f, ...recent.filter((x) => x !== f)].slice(0, 9);
+  store.set("recent", recent);
+}
+
+function openSlots() {
+  $("spin").checked = store.get("pinSlots", false);
+  $("srows").innerHTML = Array.from({ length: 9 }, (_, i) => {
+    const f = recent[i];
+    if (f === undefined) return `<div class="srow"><b>${i + 1}</b><span class="sn empty">（空き）</span>${i === recent.length ? `<span></span><span></span><button data-a="set" data-i="${i}">割り当てる</button><span></span>` : ""}</div>`;
+    return `<div class="srow"><b>${i + 1}</b><span class="sn" title="${esc(label(f))}">${esc(label(f))}</span>
+      <button data-a="up" data-i="${i}" ${i ? "" : "disabled"}>↑</button><button data-a="down" data-i="${i}" ${i < recent.length - 1 ? "" : "disabled"}>↓</button>
+      <button data-a="set" data-i="${i}">変更</button><button data-a="del" data-i="${i}">外す</button></div>`;
+  }).join("");
+  $("sedit").classList.add("open");
+}
+const closeSlots = () => $("sedit").classList.remove("open");
+function saveSlots() { store.set("recent", recent); renderSlots(); renderDrop(); }
+$("srows").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-a]"); if (!b) return;
+  const i = +b.dataset.i, r = recent.slice();
+  if (b.dataset.a === "up") [r[i - 1], r[i]] = [r[i], r[i - 1]];
+  else if (b.dataset.a === "down") [r[i + 1], r[i]] = [r[i], r[i + 1]];
+  else if (b.dataset.a === "del") r.splice(i, 1);
+  else { closeSlots(); openPicker(false); picker.assign = i; $("pin").placeholder = `${i + 1} 番に割り当てるフォルダ（無ければ Enter で新規作成）`; return; }
+  recent = r; saveSlots(); openSlots();
+});
+$("spin").addEventListener("change", () => { store.set("pinSlots", $("spin").checked); toast($("spin").checked ? "番号を固定したよ" : "使ったフォルダが 1 番に来るようにしたよ"); });
+$("sedit").addEventListener("click", (e) => { if (e.target.id === "sedit") closeSlots(); });
+$("slots").addEventListener("click", (e) => { if (e.target.closest("#slotEdit")) openSlots(); });
+function assignSlot(i, x) {
+  return act(async () => {
+    let f = x.f;
+    if (x.isNew) { f = (await api("/api/mkdir", { folder: f })).folder; await loadFolders(); }
+    const r = recent.slice(), old = r.indexOf(f);
+    if (i >= r.length) { if (old >= 0) r.splice(old, 1); r.push(f); }
+    else { if (old >= 0) r[old] = r[i]; r[i] = f; } // 他の番号にあったら入れ替え
+    recent = r.slice(0, 9); saveSlots(); openSlots();
+  }, false);
+}
 
 function removeFromList(paths) {
   const set = new Set(paths);
@@ -419,14 +484,16 @@ function undo() {
 
 // ---- フォルダピッカー ----
 function openPicker(all, create = false) {
-  picker.all = all; picker.sel = 0; picker.create = create; picker.paths = null;
+  picker.all = all; picker.sel = 0; picker.create = create; picker.paths = null; picker.assign = null;
   $("pin").placeholder = create
     ? `新しいフォルダ名（「${label(curFolder())}」の中に作るよ）`
     : "フォルダ名を入力（作者名など）… 無ければ Enter で新規作成";
   $("picker").classList.add("open"); $("pin").value = ""; filterPicker(); $("pin").focus();
 }
 function pickerChoose(x, shift) {
+  const a = picker.assign; picker.assign = null;
   closePicker();
+  if (a != null) return assignSlot(a, x);
   if (picker.create) createFolder(x);
   else if (picker.paths) moveOrder(x.f, picker.paths);
   else moveTo(x.f, picker.all || shift);
@@ -441,7 +508,10 @@ function createFolder(x) {
     renderSlots();
   }, false);
 }
-function closePicker() { $("picker").classList.remove("open"); $("pin").blur(); }
+function closePicker() {
+  $("picker").classList.remove("open"); $("pin").blur();
+  if (picker.assign != null) { picker.assign = null; openSlots(); } // 割り当てをやめたら編集画面に戻る
+}
 function score(f, q) {
   const s = f.toLowerCase(), b = base(f).toLowerCase();
   if (b === q) return 0; if (b.startsWith(q)) return 1; if (b.includes(q)) return 2; if (s.includes(q)) return 3; return 9;
@@ -497,10 +567,10 @@ function toggleFav() {
 
 let simSeq = 0, simRefresh = false;
 const HELP = {
-  normal: "<kbd>←</kbd><kbd>→</kbd> 切り替え　<kbd>D</kbd> ゴミ箱へ　<kbd>F</kbd> フォルダを選んで移動（新規作成も）　<kbd>1</kbd>〜<kbd>9</kbd> 上のフォルダへ移動　<kbd>Shift</kbd>＋移動/削除 = 同じ作品IDもまとめて　<kbd>L</kbd> ★お気に入り　<kbd>S</kbd> 表示の順番　<kbd>Z</kbd> 取り消し　<kbd>?</kbd> 使い方",
+  normal: "<kbd>←</kbd><kbd>→</kbd> 切り替え　<kbd>D</kbd> ゴミ箱へ　<kbd>F</kbd> フォルダを選んで移動（新規作成も）　<kbd>1</kbd>〜<kbd>9</kbd> 上のフォルダへ移動（✎ で番号を編集）　<kbd>Shift</kbd>＋移動/削除 = 同じ作品IDもまとめて　<kbd>L</kbd> ★お気に入り　<kbd>S</kbd> 表示の順番　<kbd>Z</kbd> 取り消し　<kbd>?</kbd> 使い方",
   dupes: "重複チェック（サブフォルダも含む）：<kbd>←</kbd><kbd>→</kbd> 切り替え　<kbd>D</kbd> 右の重複をゴミ箱へ　<kbd>Z</kbd> 取り消し　もう一度ボタンで戻る",
   similar: "似てる画像（サブフォルダも含む）：<kbd>A</kbd> 左をゴミ箱へ　<kbd>D</kbd> 右をゴミ箱へ　<kbd>→</kbd> 両方残して次へ　<kbd>Z</kbd> 取り消し　もう一度ボタンで戻る",
-  order: "クリックで選択（<kbd>Shift</kbd> 範囲・<kbd>⌘</kbd> 追加）　ドラッグで並べ替え　下のフォルダへドラッグ or 選択して <kbd>1</kbd>〜<kbd>9</kbd> で移動　ダブルクリックで拡大　<kbd>Z</kbd> 取り消し　<kbd>Esc</kbd> 選択解除 → もう一度で戻る",
+  order: "クリックで選択（<kbd>Shift</kbd> 範囲・<kbd>⌘</kbd> 追加）　ドラッグで並べ替え　下のフォルダへドラッグ or 選択して <kbd>1</kbd>〜<kbd>9</kbd> で移動　<kbd>D</kbd> 選んだ画像をゴミ箱へ　ダブルクリックで拡大　<kbd>Z</kbd> 取り消し　<kbd>Esc</kbd> 選択解除 → もう一度で戻る",
 };
 function renderHelp() { $("help").innerHTML = HELP[mode] || ""; }
 function setMode(m) {
@@ -543,7 +613,7 @@ function renderOrder() {
         大きさ <input id="osize" type="range" min="90" max="320" value="${store.get("th", 140)}">
         <div id="opreview"></div>
       </div>
-      <div id="grid"></div>
+      <div id="gwrap"><div id="grid"></div><div id="sbar"><div></div></div></div>
       <div id="odrop"></div>
     </div>`;
   $("oprefix").value = keepPrefix ?? folderName();
@@ -559,6 +629,7 @@ function renderDrop() {
   const card = (f, i) => `<div class="dslot ${f === cur ? "cur" : ""}" data-f="${esc(f)}" data-name="${esc(label(f))}" title="${esc(label(f))}"><b>${i + 1}</b><span class="ic">📁</span><span class="fn">${esc(base(label(f)))}</span></div>`;
   el.innerHTML = `<span class="dl">${slots.length ? "画像をフォルダにドラッグすると移動するよ（選択して 1〜9 キーでも）" : "通常画面で F を使って移動したフォルダが、ここに番号付きで並ぶよ"}</span>`
     + slots.map(card).join("")
+    + `<div class="dslot trash" data-f="__trash__" data-name="ゴミ箱" title="選んだ画像をゴミ箱へ（D キーでも）"><span class="ic">🗑</span><span class="fn">ゴミ箱へ</span></div>`
     + `<div class="dslot other" data-f="__pick__" data-name="他のフォルダ" title="フォルダを選ぶ・新しく作る"><span class="ic">＋</span><span class="fn">他のフォルダ…</span></div>`;
 }
 
@@ -579,6 +650,19 @@ function moveOrder(folder, paths) {
     renderGrid(); renderDrop();
   }, false);
 }
+function trashOrder(paths) {
+  return act(async () => {
+    for (const p of paths) await api("/api/trash", { path: p });
+    undoCount.push(paths.length);
+    const gone = new Set(paths);
+    ord.list = ord.list.filter((x) => !gone.has(x.path));
+    items = items.filter((x) => !gone.has(x.path));
+    paths.forEach((p) => ord.sel.delete(p));
+    $("count").textContent = `${ord.list.length}枚`;
+    toast(`🗑 ${paths.length > 1 ? paths.length + "枚" : base(paths[0])} をゴミ箱へ（Z で取り消し）`, "del", 3000);
+    renderGrid(); renderDrop();
+  }, false);
+}
 const selectedPaths = () => ord.list.filter((x) => ord.sel.has(x.path)).map((x) => x.path);
 
 function renderGrid() {
@@ -593,8 +677,32 @@ function renderGrid() {
     </div>`).join("");
   g.scrollTop = scroll;
   updatePreview();
+  updSbar(false);
 }
 
+let sbT;
+function updSbar(show) {
+  const g = $("grid"), sb = $("sbar"); if (!g || !sb) return;
+  const max = g.scrollHeight - g.clientHeight;
+  if (max <= 0) { sb.style.display = "none"; return; }
+  sb.style.display = "";
+  const h = sb.clientHeight, th = Math.min(h, Math.max(36, h * g.clientHeight / g.scrollHeight)), t = sb.firstChild;
+  t.style.height = th + "px"; t.style.top = (h - th) * g.scrollTop / max + "px";
+  if (show) { sb.classList.add("show"); clearTimeout(sbT); sbT = setTimeout(() => sb.classList.remove("show"), 700); }
+}
+$("view").addEventListener("scroll", (e) => { if (e.target.id === "grid") updSbar(true); }, true);
+window.addEventListener("resize", () => updSbar(false));
+// つまみをドラッグしてもスクロールできる
+$("view").addEventListener("mousedown", (e) => {
+  const t = e.target.closest?.("#sbar div"); if (!t) return;
+  e.preventDefault();
+  const g = $("grid"), sb = $("sbar"), y0 = e.clientY, s0 = g.scrollTop;
+  const per = (g.scrollHeight - g.clientHeight) / (sb.clientHeight - t.offsetHeight);
+  sb.classList.add("drag");
+  const mv = (ev) => { g.scrollTop = s0 + (ev.clientY - y0) * per; };
+  const up = () => { sb.classList.remove("drag"); document.removeEventListener("mousemove", mv); document.removeEventListener("mouseup", up); };
+  document.addEventListener("mousemove", mv); document.addEventListener("mouseup", up);
+});
 const renameTargets = () => ord.sel.size ? ord.list.filter((x) => ord.sel.has(x.path)) : ord.list;
 function newName(it, i) {
   const p = $("oprefix").value.trim().replace(/[\/\\:]/g, "_");
@@ -666,7 +774,7 @@ $("view").addEventListener("dblclick", (e) => {
 const closeZoom = () => { $("zoom").classList.remove("open"); $("zoom").innerHTML = ""; };
 $("zoom").addEventListener("click", (e) => { if (e.target.tagName !== "VIDEO") closeZoom(); });
 $("view").addEventListener("input", (e) => {
-  if (e.target.id === "osize") { store.set("th", +e.target.value); $("grid").style.setProperty("--th", e.target.value + "px"); }
+  if (e.target.id === "osize") { store.set("th", +e.target.value); $("grid").style.setProperty("--th", e.target.value + "px"); updSbar(false); }
   else updatePreview();
 });
 
@@ -690,7 +798,7 @@ $("view").addEventListener("dragover", (e) => {
     e.preventDefault(); dropAt = null;
     if (!ds.classList.contains("over")) {
       clearMarks(); ds.classList.add("over");
-      dropLabel(ds.classList.contains("cur") ? "いま見てるフォルダだよ" : `${ord.drag.length}枚を「${ds.dataset.name}」へ移動`);
+      dropLabel(ds.classList.contains("cur") ? "いま見てるフォルダだよ" : ds.dataset.f === "__trash__" ? `${ord.drag.length}枚をゴミ箱へ（Z で戻せる）` : `${ord.drag.length}枚を「${ds.dataset.name}」へ移動`);
     }
     return;
   }
@@ -710,7 +818,9 @@ $("view").addEventListener("drop", (e) => {
   if (ds && ord.drag) {
     e.preventDefault();
     const paths = ord.drag; ord.drag = null; clearMarks();
-    if (ds.dataset.f === "__pick__") { openPicker(false); picker.paths = paths; } else moveOrder(ds.dataset.f, paths);
+    if (ds.dataset.f === "__pick__") { openPicker(false); picker.paths = paths; }
+    else if (ds.dataset.f === "__trash__") trashOrder(paths);
+    else moveOrder(ds.dataset.f, paths);
     return;
   }
   if (!ord.drag || dropAt === null) return;
@@ -724,8 +834,9 @@ $("view").addEventListener("drop", (e) => {
 });
 $("view").addEventListener("dragend", () => { ord.drag = null; dropAt = null; clearMarks(); renderGrid(); renderDrop(); $("odrop")?.classList.remove("active"); });
 $("view").addEventListener("click", (e) => {
-  const ds = mode === "order" && e.target.closest(".dslot.other"); if (!ds) return;
+  const ds = mode === "order" && e.target.closest(".dslot.other, .dslot.trash"); if (!ds) return;
   if (!ord.sel.size) { toast("先に画像を選んでね（またはここにドラッグ）"); return; }
+  if (ds.classList.contains("trash")) { trashOrder(selectedPaths()); return; }
   openPicker(false); picker.paths = selectedPaths();
 });
 
@@ -785,6 +896,7 @@ document.addEventListener("keydown", (e) => {
   if ($("picker").classList.contains("open") || ["SELECT", "INPUT"].includes(e.target.tagName) || e.metaKey || e.ctrlKey || e.isComposing) return;
   const k = e.key.toLowerCase();
   if ($("fedit").classList.contains("open")) return;
+  if ($("sedit").classList.contains("open")) { if (e.key === "Escape") closeSlots(); return; }
   if ($("guide").classList.contains("open")) { if (["Escape", "Enter", " "].includes(e.key)) { closeGuide(); e.preventDefault(); } return; }
   if (e.key === "?") { openGuide(); e.preventDefault(); return; }
   if (k === "n") { openPicker(false, true); e.preventDefault(); return; }
@@ -793,6 +905,11 @@ document.addEventListener("keydown", (e) => {
   if (mode === "order") {
     if (e.key === "Escape") { if ($("zoom").classList.contains("open")) closeZoom(); else if (ord.sel.size) { ord.sel.clear(); renderGrid(); } else setMode("normal"); }
     else if (k === "z") undo();
+    else if (k === "d" || e.key === "Backspace" || e.key === "Delete") {
+      e.preventDefault();
+      if (!ord.sel.size) { toast("先に画像を選んでね（クリックで選択）"); return; }
+      trashOrder(selectedPaths());
+    }
     else if (/^Digit[1-9]$/.test(e.code)) {
       const f = recent[+e.code.slice(5) - 1];
       if (f === undefined) return;
