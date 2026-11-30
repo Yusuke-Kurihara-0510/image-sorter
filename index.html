@@ -74,13 +74,20 @@
   #zoom { position: fixed; inset: 0; background: #000e; display: none; align-items: center; justify-content: center; z-index: 7; cursor: zoom-out; }
   #zoom.open { display: flex; } #zoom img { max-width: 96vw; max-height: 96vh; object-fit: contain; }
   /* 並び替え画面の下：ドラッグで移動できるフォルダ */
-  #odrop { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 8px 12px; background: var(--panel); border-top: 1px solid var(--line); }
-  #odrop .dl { color: var(--sub); font-size: 12px; }
-  .dslot { background: var(--kbd); border: 1px dashed var(--sub); border-radius: 8px; padding: 8px 12px; min-width: 100px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: transform .08s; }
-  .dslot b { color: var(--accent); margin-right: 6px; }
+  #odrop { display: flex; gap: 10px; flex-wrap: wrap; align-items: stretch; padding: 10px 12px; background: var(--panel); border-top: 1px solid var(--line); transition: background .15s; }
+  #odrop.active { background: #1f2a24; }
+  #odrop .dl { color: var(--sub); font-size: 12px; align-self: center; width: 100%; }
+  #odrop.active .dl { color: var(--ok); font-weight: 600; }
+  .dslot { position: relative; background: var(--kbd); border: 2px dashed var(--line); border-radius: 10px; padding: 8px 12px; width: 150px; min-height: 76px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; text-align: center; }
+  .dslot * { pointer-events: none; } /* 中の文字の上でも、カード全体で受け取る */
+  .dslot .ic { font-size: 28px; line-height: 1; }
+  .dslot .fn { font-size: 12px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dslot b { position: absolute; top: 4px; left: 8px; color: var(--accent); font-size: 13px; }
+  #odrop.active .dslot:not(.cur) { border-color: var(--sub); }
   .dslot.other { color: var(--sub); cursor: pointer; }
   .dslot.cur { opacity: .35; }
-  .dslot.over { border: 1px solid var(--ok); background: #5ad19a33; color: var(--ok); transform: scale(1.06); }
+  .dslot.over { border: 2px solid var(--ok); background: #5ad19a33; color: var(--ok); }
   main video { max-width: 100%; max-height: 100%; min-height: 0; background: #000; }
   .cell video { width: 100%; aspect-ratio: 3 / 4; object-fit: contain; display: block; pointer-events: none; background: #000; }
   .cell .vd { position: absolute; bottom: 26px; left: 8px; background: #000b; border-radius: 4px; padding: 0 6px; font-size: 11px; }
@@ -104,6 +111,7 @@
       <option value="12">ゆるめ（雰囲気が近いのも）</option>
     </select>
     <button id="sortBtn" title="並び順 (S)">名前順</button>
+    <button id="guideBtn" title="使い方 (?)">？</button>
     <span id="count"></span>
     <span id="fname"></span>
     <span id="badge"></span>
@@ -139,6 +147,17 @@
   <div class="hint"><kbd>Enter</kbd> 名前を変更　<kbd>Esc</kbd> 閉じる</div>
 </div></div>
 <div id="zoom"></div>
+<div id="guide" class="modal"><div class="box">
+  <div class="ttl">使い方（3ステップ）</div>
+  <ol style="margin:0;padding-left:20px;line-height:1.9">
+    <li>左上で<b>見るフォルダ</b>を選ぶ（サブフォルダの画像もここから）</li>
+    <li><kbd>←</kbd><kbd>→</kbd> で切り替えて、いらないのは <kbd>D</kbd> でゴミ箱へ</li>
+    <li><kbd>F</kbd> で作者名を打って <kbd>Enter</kbd> → そのフォルダへ移動（無ければ作れる）。一度使ったフォルダは <kbd>1</kbd>〜<kbd>9</kbd> で一発</li>
+  </ol>
+  <div class="sub">間違えても <kbd>Z</kbd> で取り消せるよ（サーバーを止めるまで）。削除はゴミ箱に移すだけ。<br>
+    ほかに：<kbd>L</kbd> お気に入り　<kbd>S</kbd> 表示の順番　<kbd>R</kbd> 並べ替えて連番の名前を付ける　<kbd>N</kbd> フォルダ作成　<kbd>E</kbd> フォルダ編集</div>
+  <div class="row"><button id="guideClose">はじめる</button><span class="hint"><kbd>?</kbd> でいつでもこの画面を開けるよ</span></div>
+</div></div>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -190,9 +209,9 @@ const workId = (name) => { const m = name.match(/^(\d{6,})(?:-[0-9a-f]+)?_p\d+/)
 const siblings = (it) => { const w = workId(it.name); return w ? items.filter((x) => workId(x.name) === w) : [it]; };
 
 let toastT;
-function toast(msg, cls = "") {
+function toast(msg, cls = "", ms = 1600) {
   const t = $("toast"); t.textContent = msg; t.className = "show " + cls;
-  clearTimeout(toastT); toastT = setTimeout(() => (t.className = ""), 1400);
+  clearTimeout(toastT); toastT = setTimeout(() => (t.className = ""), ms);
 }
 
 async function loadFolders() {
@@ -289,7 +308,7 @@ function render() {
   const v = $("view");
   $("count").textContent = items.length ? `${idx + 1} / ${items.length}` : "0";
   if (!items.length) {
-    v.innerHTML = `<div id="empty">${mode === "dupes" ? "このフォルダに重複は無いよ 🎉" : mode === "similar" ? "似てる画像は見つからなかったよ 🎉" : "このフォルダに画像・動画は無いよ"}</div>`;
+    v.innerHTML = `<div id="empty">${mode === "dupes" ? "このフォルダに重複は無いよ 🎉" : mode === "similar" ? "似てる画像は見つからなかったよ 🎉" : "このフォルダ（の直下）に画像・動画は無いよ<br><small>サブフォルダの画像は、左上のフォルダ選択から開いてね</small>"}</div>`;
     $("fname").textContent = ""; $("badge").textContent = "";
     renderSlots(); return;
   }
@@ -351,7 +370,7 @@ function trashLeft() {
     const p = items[idx].keep;
     await api("/api/trash", { path: p });
     undoCount.push(1);
-    toast("左の画像をゴミ箱へ 🗑", "del");
+    toast(`🗑 ${base(p)} をゴミ箱へ（Z で取り消し）`, "del", 3000);
     removeFromList([p]);
   });
 }
@@ -361,7 +380,7 @@ function trash(all) {
     const ts = targets(all);
     for (const t of ts) await api("/api/trash", { path: t.path });
     undoCount.push(ts.length);
-    toast(`ゴミ箱へ ${ts.length > 1 ? ts.length + "枚" : ""} 🗑`, "del");
+    toast(`🗑 ${ts.length > 1 ? ts.length + "枚" : ts[0].name} をゴミ箱へ（Z で取り消し）`, "del", 3000);
     removeFromList(ts.map((t) => t.path));
   });
 }
@@ -374,7 +393,7 @@ function moveTo(folder, all) {
     undoCount.push(ts.length);
     pushRecent(folder);
     if (!folders.includes(folder) && folder !== "") { folders.push(folder); folders.sort(); await loadFolders(); }
-    toast(`→ ${label(folder)} ${ts.length > 1 ? ts.length + "枚" : ""}`, "mv");
+    toast(`${ts.length > 1 ? ts.length + "枚" : ts[0].name} → ${label(folder)}（Z で取り消し）`, "mv", 3000);
     removeFromList(ts.map((t) => t.path));
   });
 }
@@ -390,7 +409,7 @@ function undo() {
       last = j.path;
     }
     if (!last) return;
-    toast("取り消したよ ↩");
+    toast(`↩ ${n > 1 ? n + "件" : base(last) + " "}を「${label(dirOf(last))}」に戻したよ`, "", 3000);
     await loadFolders();
     await loadItems();
     const k = items.findIndex((x) => x.path === last);
@@ -477,6 +496,13 @@ function toggleFav() {
 }
 
 let simSeq = 0, simRefresh = false;
+const HELP = {
+  normal: "<kbd>←</kbd><kbd>→</kbd> 切り替え　<kbd>D</kbd> ゴミ箱へ　<kbd>F</kbd> フォルダを選んで移動（新規作成も）　<kbd>1</kbd>〜<kbd>9</kbd> 上のフォルダへ移動　<kbd>Shift</kbd>＋移動/削除 = 同じ作品IDもまとめて　<kbd>L</kbd> ★お気に入り　<kbd>S</kbd> 表示の順番　<kbd>Z</kbd> 取り消し　<kbd>?</kbd> 使い方",
+  dupes: "重複チェック（サブフォルダも含む）：<kbd>←</kbd><kbd>→</kbd> 切り替え　<kbd>D</kbd> 右の重複をゴミ箱へ　<kbd>Z</kbd> 取り消し　もう一度ボタンで戻る",
+  similar: "似てる画像（サブフォルダも含む）：<kbd>A</kbd> 左をゴミ箱へ　<kbd>D</kbd> 右をゴミ箱へ　<kbd>→</kbd> 両方残して次へ　<kbd>Z</kbd> 取り消し　もう一度ボタンで戻る",
+  order: "クリックで選択（<kbd>Shift</kbd> 範囲・<kbd>⌘</kbd> 追加）　ドラッグで並べ替え　下のフォルダへドラッグ or 選択して <kbd>1</kbd>〜<kbd>9</kbd> で移動　ダブルクリックで拡大　<kbd>Z</kbd> 取り消し　<kbd>Esc</kbd> 選択解除 → もう一度で戻る",
+};
+function renderHelp() { $("help").innerHTML = HELP[mode] || ""; }
 function setMode(m) {
   if (m === "order" && $("folder").value === FAV) { toast("お気に入り一覧では並び替えできないよ（フォルダを選んでね）"); return; }
   if (m === "similar" && mode !== "similar") simRefresh = true; // 入るたびに新しい画像も調べ直す（計算済みの分はキャッシュで速い）
@@ -488,7 +514,8 @@ function setMode(m) {
   $("simTh").style.display = m === "similar" ? "" : "none";
   $("orderBtn").classList.toggle("on", m === "order");
   $("orderBtn").textContent = m === "order" ? "並び替え中（戻る）" : "並び替え・命名";
-  $("help").style.display = $("slots").style.display = m === "order" ? "none" : "";
+  $("slots").style.display = m === "normal" ? "" : "none";
+  renderHelp();
   $("sortBtn").style.display = m === "normal" ? "" : "none";
   loadItems();
 }
@@ -510,6 +537,8 @@ function renderOrder() {
         名前 <input id="oprefix" type="text" placeholder="例: 作品名">
         開始 <input id="ostart" type="number" min="0" value="1">
         <button id="doRename">この順番で名前を付ける</button>
+        <button id="selAll">全部選択</button>
+        <button id="selNone">選択解除</button>
         <span class="sep"></span>
         大きさ <input id="osize" type="range" min="90" max="320" value="${store.get("th", 140)}">
         <div id="opreview"></div>
@@ -527,10 +556,10 @@ function renderOrder() {
 function renderDrop() {
   const el = $("odrop"); if (!el) return;
   const cur = $("folder").value, slots = recent.slice(0, 9);
-  el.innerHTML = `<span class="dl">ドラッグで移動 →</span>`
-    + (slots.length ? slots.map((f, i) => `<div class="dslot ${f === cur ? "cur" : ""}" data-f="${esc(f)}" title="${esc(label(f))}"><b>${i + 1}</b>${esc(label(f))}</div>`).join("")
-      : `<span class="dl">（通常画面で F を使って移動したフォルダがここに並ぶよ）</span>`)
-    + `<div class="dslot other" data-f="__pick__" title="フォルダを選ぶ・新しく作る">＋ 他のフォルダ…</div>`;
+  const card = (f, i) => `<div class="dslot ${f === cur ? "cur" : ""}" data-f="${esc(f)}" data-name="${esc(label(f))}" title="${esc(label(f))}"><b>${i + 1}</b><span class="ic">📁</span><span class="fn">${esc(base(label(f)))}</span></div>`;
+  el.innerHTML = `<span class="dl">${slots.length ? "画像をフォルダにドラッグすると移動するよ（選択して 1〜9 キーでも）" : "通常画面で F を使って移動したフォルダが、ここに番号付きで並ぶよ"}</span>`
+    + slots.map(card).join("")
+    + `<div class="dslot other" data-f="__pick__" data-name="他のフォルダ" title="フォルダを選ぶ・新しく作る"><span class="ic">＋</span><span class="fn">他のフォルダ…</span></div>`;
 }
 
 function moveOrder(folder, paths) {
@@ -546,7 +575,7 @@ function moveOrder(folder, paths) {
     items = items.filter((x) => !gone.has(x.path));
     paths.forEach((p) => ord.sel.delete(p));
     $("count").textContent = `${ord.list.length}枚`;
-    toast(`→ ${label(folder)} ${paths.length}枚`, "mv");
+    toast(`${paths.length}枚 → ${label(folder)}（Z で取り消し）`, "mv", 3000);
     renderGrid(); renderDrop();
   }, false);
 }
@@ -578,9 +607,11 @@ function newName(it, i) {
 function updatePreview() {
   const el = $("opreview"); if (!el) return;
   const t = renameTargets();
+  const btn = $("doRename");
+  if (btn) btn.textContent = ord.sel.size ? `選択した ${t.length}枚に名前を付ける` : `全部（${t.length}枚）に名前を付ける`;
   if (!t.length) { el.textContent = ""; return; }
-  el.textContent = `${ord.sel.size ? `選択中の ${t.length}枚だけ` : `全部 ${t.length}枚`} → ${newName(t[0], 0)}${t.length > 1 ? " 〜 " + newName(t[t.length - 1], t.length - 1) : ""}`
-    + "　｜ クリックで選択（Shift で範囲、⌘ で追加）、ドラッグで並び替え、下のフォルダに落とすと移動（選択して 1〜9 でも）、ダブルクリックで拡大";
+  el.textContent = `${ord.sel.size ? `選択した ${t.length}枚だけ` : `選択してないので全部 ${t.length}枚`} → ${newName(t[0], 0)}${t.length > 1 ? " 〜 " + newName(t[t.length - 1], t.length - 1) : ""}`
+    + "　※ 並べた順番は、名前を付けるまで仮だよ（画面を出ると元に戻る）";
 }
 
 function sortOrder(kind) {
@@ -598,7 +629,7 @@ async function doRename() {
   const t = renameTargets();
   if (!t.length) return;
   const last = t.length - 1;
-  if (!confirm(`${t.length}枚の名前を付け直すよ。\n\n${t[0].name} → ${newName(t[0], 0)}\n${last ? `…\n${t[last].name} → ${newName(t[last], last)}\n` : ""}\nあとから Z で元に戻せるよ。`)) return;
+  if (!confirm(`${ord.sel.size ? "選択した" : "このフォルダの全部、"}${t.length}枚の名前を付け直すよ。\n\n${t[0].name} → ${newName(t[0], 0)}\n${last ? `…\n${t[last].name} → ${newName(t[last], last)}\n` : ""}\nあとから Z で元に戻せるよ。`)) return;
   await act(async () => {
     const j = await api("/api/rename_batch", { paths: t.map((x) => x.path), prefix: $("oprefix").value, start: parseInt($("ostart").value) || 0 });
     undoCount.push(1);
@@ -613,6 +644,8 @@ $("view").addEventListener("click", (e) => {
   const sb = e.target.closest("[data-sort]");
   if (sb) { sortOrder(sb.dataset.sort); sb.blur(); return; }
   if (e.target.id === "doRename") { e.target.blur(); doRename(); return; }
+  if (e.target.id === "selAll") { e.target.blur(); ord.list.forEach((x) => ord.sel.add(x.path)); renderGrid(); return; }
+  if (e.target.id === "selNone") { e.target.blur(); ord.sel.clear(); renderGrid(); return; }
   const c = e.target.closest(".cell"); if (!c) return;
   const i = +c.dataset.i, p = ord.list[i].path;
   if (e.shiftKey && ord.anchor >= 0) {
@@ -643,15 +676,26 @@ $("view").addEventListener("dragstart", (e) => {
   const p = ord.list[+c.dataset.i].path;
   ord.drag = ord.sel.has(p) ? ord.list.filter((x) => ord.sel.has(x.path)).map((x) => x.path) : [p];
   e.dataTransfer.effectAllowed = "move";
+  $("odrop")?.classList.add("active");
+  dropLabel(`${ord.drag.length}枚をドラッグ中 — 画像の間に落とすと並べ替え、フォルダに落とすと移動`);
   requestAnimationFrame(() => document.querySelectorAll(".cell").forEach((el) => ord.drag.includes(ord.list[+el.dataset.i].path) && el.classList.add("dragging")));
 });
 let dropAt = null;
+const dropLabel = (t) => { const d = document.querySelector("#odrop .dl"); if (d) d.textContent = t; };
 const clearMarks = () => document.querySelectorAll(".drop-before,.drop-after,.dslot.over").forEach((el) => el.classList.remove("drop-before", "drop-after", "over"));
 $("view").addEventListener("dragover", (e) => {
   if (!ord.drag) return;
   const ds = e.target.closest?.(".dslot");
-  if (ds) { e.preventDefault(); clearMarks(); ds.classList.add("over"); dropAt = null; return; }
+  if (ds) {
+    e.preventDefault(); dropAt = null;
+    if (!ds.classList.contains("over")) {
+      clearMarks(); ds.classList.add("over");
+      dropLabel(ds.classList.contains("cur") ? "いま見てるフォルダだよ" : `${ord.drag.length}枚を「${ds.dataset.name}」へ移動`);
+    }
+    return;
+  }
   const c = e.target.closest?.(".cell"); if (!c) { clearMarks(); dropAt = null; return; }
+  dropLabel(`${ord.drag.length}枚を並べ替え中`);
   e.preventDefault();
   const r = c.getBoundingClientRect(), after = e.clientX > r.left + r.width / 2;
   clearMarks();
@@ -678,7 +722,7 @@ $("view").addEventListener("drop", (e) => {
   ord.list = [...before, ...moved, ...rest];
   ord.drag = null; dropAt = null; renderGrid();
 });
-$("view").addEventListener("dragend", () => { ord.drag = null; dropAt = null; clearMarks(); renderGrid(); });
+$("view").addEventListener("dragend", () => { ord.drag = null; dropAt = null; clearMarks(); renderGrid(); renderDrop(); $("odrop")?.classList.remove("active"); });
 $("view").addEventListener("click", (e) => {
   const ds = mode === "order" && e.target.closest(".dslot.other"); if (!ds) return;
   if (!ord.sel.size) { toast("先に画像を選んでね（またはここにドラッグ）"); return; }
@@ -730,12 +774,19 @@ $("feRename").addEventListener("click", renameFolder);
 $("feDelete").addEventListener("click", deleteFolder);
 $("fedit").addEventListener("click", (e) => { if (e.target.id === "fedit") closeEdit(); });
 $("editBtn").addEventListener("click", () => { $("editBtn").blur(); openEdit(); });
+const openGuide = () => $("guide").classList.add("open");
+const closeGuide = () => { $("guide").classList.remove("open"); store.set("guided", true); };
+$("guideBtn").addEventListener("click", () => { $("guideBtn").blur(); openGuide(); });
+$("guideClose").addEventListener("click", closeGuide);
+$("guide").addEventListener("click", (e) => { if (e.target.id === "guide") closeGuide(); });
 
 // ---- キー操作 ----
 document.addEventListener("keydown", (e) => {
   if ($("picker").classList.contains("open") || ["SELECT", "INPUT"].includes(e.target.tagName) || e.metaKey || e.ctrlKey || e.isComposing) return;
   const k = e.key.toLowerCase();
   if ($("fedit").classList.contains("open")) return;
+  if ($("guide").classList.contains("open")) { if (["Escape", "Enter", " "].includes(e.key)) { closeGuide(); e.preventDefault(); } return; }
+  if (e.key === "?") { openGuide(); e.preventDefault(); return; }
   if (k === "n") { openPicker(false, true); e.preventDefault(); return; }
   if (k === "e") { openEdit(); e.preventDefault(); return; }
   if (k === "r") { setMode(mode === "order" ? "normal" : "order"); return; }
@@ -771,6 +822,8 @@ $("orderBtn").addEventListener("click", () => { $("orderBtn").blur(); setMode(mo
 $("newBtn").addEventListener("click", () => { $("newBtn").blur(); openPicker(false, true); });
 $("sortBtn").addEventListener("click", () => { $("sortBtn").blur(); document.dispatchEvent(new KeyboardEvent("keydown", { key: "s" })); });
 
+if (!store.get("guided", false)) openGuide();
+renderHelp();
 (async () => { await loadFolders(); await loadItems(); })().catch((e) => ($("view").innerHTML = `<div id="empty">サーバーに繋がらない: ${esc(e.message)}</div>`));
 </script>
 </body>
