@@ -143,6 +143,7 @@ const SORTS = {
   old: ["古い順", (a, b) => a.mtime - b.mtime || byName(a, b)],
   big: ["大きい順", (a, b) => b.size - a.size || byName(a, b)],
   small: ["小さい順", (a, b) => a.size - b.size || byName(a, b)],
+  sim: ["似てる順", null], // 似てる画像が隣り合うように並べる（simSort）
 };
 if (sort === "date") sort = "new";
 let recent = store.get("recent", []);
@@ -212,17 +213,54 @@ async function loadItems() {
     renderOrder(); return;
   } else {
     items = await api(folder === FAV ? "/api/favs" : "/api/images?folder=" + encodeURIComponent(folder));
-    applySort();
+    try { await applySort(); } catch (e) { toast("エラー: " + e.message, "del"); sort = "name"; await applySort(); }
     if (folder === FAV && !items.length) toast("まだお気に入りは無いよ。画像を見ながら L で付けてね");
   }
   idx = Math.min(store.get("idx:" + folder, 0), Math.max(0, items.length - 1));
   render();
 }
 
-function applySort() {
+async function applySort() {
   if (!SORTS[sort]) sort = "name";
-  items.sort(SORTS[sort][1]);
   $("sortBtn").textContent = SORTS[sort][0];
+  if (sort === "sim") return simSort();
+  items.forEach((x) => delete x.simPrev);
+  items.sort(SORTS[sort][1]);
+}
+
+// ---- 似てる順 ----
+// 名前順の先頭から始めて「まだ並べてない中で一番似てる画像」を次々つないでいく。
+// 似た画像のかたまりが続けて出てきて、かたまりが尽きたら次のかたまりへ移る。
+const pop32 = (x) => { x -= (x >>> 1) & 0x55555555; x = (x & 0x33333333) + ((x >>> 2) & 0x33333333); return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24; };
+async function simSort() {
+  const folder = $("folder").value;
+  if (items.length > 300) toast("似てる順を計算中…（初回は少し時間がかかるよ）");
+  const hashes = await api("/api/hashes?folder=" + encodeURIComponent(folder));
+  if ($("folder").value !== folder || sort !== "sim") return; // 計算中に切り替えた
+  items.sort(byName);
+  const withH = [], noH = [];
+  for (const it of items) {
+    const h = hashes[it.path];
+    delete it.simPrev;
+    if (h) withH.push({ it, hi: parseInt(h.slice(0, 8), 16), lo: parseInt(h.slice(8), 16) }); else noH.push(it);
+  }
+  const out = [], used = new Uint8Array(withH.length);
+  let cur = 0;
+  for (let n = 0; n < withH.length; n++) {
+    used[cur] = 1;
+    out.push(withH[cur].it);
+    let best = -1, bd = 99;
+    const a = withH[cur];
+    for (let j = 0; j < withH.length; j++) {
+      if (used[j]) continue;
+      const d = pop32(a.hi ^ withH[j].hi) + pop32(a.lo ^ withH[j].lo);
+      if (d < bd) { bd = d; best = j; if (d === 0) break; }
+    }
+    if (best < 0) break;
+    withH[best].it.simPrev = Math.round((1 - bd / 64) * 100);
+    cur = best;
+  }
+  items.splice(0, items.length, ...out, ...noH); // 読めなかった画像(HEIC など)は最後に
 }
 
 function render() {
@@ -237,7 +275,8 @@ function render() {
   store.set("idx:" + $("folder").value, idx);
   $("fname").textContent = `${it.path}　${mb(it.size)}`;
   const sib = mode === "normal" ? siblings(it).length : 1;
-  $("badge").textContent = sib > 1 ? `同じ作品ID ${sib}枚（Shiftでまとめて）` : "";
+  $("badge").textContent = sib > 1 ? `同じ作品ID ${sib}枚（Shiftでまとめて）`
+    : mode === "normal" && sort === "sim" && it.simPrev != null ? `前の画像と似てる度 ${it.simPrev}%` : "";
   if (mode === "dupes") {
     v.innerHTML = `
       <div class="pane"><img src="${img(it.keep)}"><div class="cap"><b>残す</b> ${esc(it.keep)}</div></div>
@@ -641,7 +680,8 @@ document.addEventListener("keydown", (e) => {
   else if (k === "z") undo();
   else if (k === "a") trashLeft();
   else if (k === "l") toggleFav();
-  else if (k === "s" && mode === "normal") { const ks = Object.keys(SORTS); sort = ks[(ks.indexOf(sort) + 1) % ks.length]; store.set("sort", sort); toast("並び順: " + SORTS[sort][0]); const cur = items[idx]; applySort(); idx = Math.max(0, items.indexOf(cur)); render(); }
+  else if (k === "s" && mode === "normal") { const ks = Object.keys(SORTS); sort = ks[(ks.indexOf(sort) + 1) % ks.length]; store.set("sort", sort); toast("並び順: " + SORTS[sort][0]);
+    act(async () => { const cur = items[idx]; try { await applySort(); } catch (e) { toast("エラー: " + e.message, "del"); } idx = Math.max(0, items.indexOf(cur)); render(); }); }
   else if (/^Digit[1-9]$/.test(e.code) && mode === "normal") { const f = recent[+e.code.slice(5) - 1]; if (f !== undefined) moveTo(f, e.shiftKey); }
 });
 

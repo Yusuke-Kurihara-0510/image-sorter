@@ -245,7 +245,7 @@ def rename_batch(paths, prefix, start=1):
 # 一度計算した値は .cache/hashes.json に保存して、2回目以降は速くする。
 import threading
 
-CACHE = os.path.join(HERE, ".cache", "hashes.json")
+CACHE = os.environ.get("SORTER_CACHE") or os.path.join(HERE, ".cache", "hashes.json")
 MAX_DIST = 12  # これより遠いペアは保存しない
 sim_job = {"key": None, "running": False, "done": 0, "total": 0, "pairs": None, "error": None}
 sim_lock = threading.Lock()
@@ -257,7 +257,7 @@ def dhash(path):
         w, h = im.size  # 本来の解像度（draft の前に取る）
         im.draft("L", (64, 64))  # JPEG は縮小しながら読み込めるので速い
         g = im.convert("L").resize((9, 8), Image.Resampling.LANCZOS)
-        px = list(g.getdata())
+        px = g.tobytes()  # 白黒なので 1px = 1byte
     bits = 0
     for row in range(8):
         for col in range(8):
@@ -273,6 +273,55 @@ def load_cache():
         return {}
 
 
+cache_lock = threading.Lock()
+
+
+def hash_paths(paths, progress=None):
+    """画像ごとの (path, hash, 幅, 高さ, サイズ) を返す。計算済みはキャッシュから。"""
+    with cache_lock:
+        cache = load_cache()
+    entries, changed = [], False
+    for i, p in enumerate(paths):
+        if progress:
+            progress(i)
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        c = cache.get(p)
+        if c and c[0] == st.st_size and c[1] == st.st_mtime:
+            h, w, hh = c[2], c[3], c[4]
+        else:
+            try:
+                h, w, hh = dhash(p)
+            except Exception:
+                continue  # 読めない形式(HEIC など)は飛ばす
+            cache[p] = [st.st_size, st.st_mtime, h, w, hh]
+            changed = True
+        entries.append((p, h, w, hh, st.st_size))
+    if changed:
+        with cache_lock:
+            merged = load_cache()
+            merged.update(cache)
+            os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+            with open(CACHE, "w", encoding="utf-8") as f:
+                json.dump(merged, f)
+    return entries
+
+
+def folder_hashes(folder):
+    """「似てる順」用: フォルダ直下（またはお気に入り）の画像のハッシュを16進で返す"""
+    try:
+        import PIL  # noqa: F401
+    except ImportError:
+        raise ValueError("似てる順には Pillow が必要だよ。start.command から起動すると自動で入るよ")
+    if folder == "__fav__":
+        paths = [os.path.join(ROOT, x["path"]) for x in list_favs()]
+    else:
+        paths = [os.path.join(ROOT, x["path"]) for x in list_images(folder)]
+    return {rel(p): format(h, "016x") for p, h, _, _, _ in hash_paths(paths)}
+
+
 def run_similar(start, key):
     try:
         paths = []
@@ -282,24 +331,7 @@ def run_similar(start, key):
                 if os.path.splitext(f)[1].lower() in EXT and not f.startswith("."):
                     paths.append(os.path.join(r, f))
         sim_job["total"] = len(paths)
-        cache = load_cache()
-        entries = []
-        for i, p in enumerate(paths):
-            sim_job["done"] = i
-            st = os.stat(p)
-            c = cache.get(p)
-            if c and c[0] == st.st_size and c[1] == st.st_mtime:
-                h, w, hh = c[2], c[3], c[4]
-            else:
-                try:
-                    h, w, hh = dhash(p)
-                except Exception:
-                    continue  # 読めない形式(HEIC など)は飛ばす
-                cache[p] = [st.st_size, st.st_mtime, h, w, hh]
-            entries.append((p, h, w, hh, st.st_size))
-        os.makedirs(os.path.dirname(CACHE), exist_ok=True)
-        with open(CACHE, "w", encoding="utf-8") as f:
-            json.dump(cache, f)
+        entries = hash_paths(paths, lambda i: sim_job.__setitem__("done", i))
         # 総当たりで比べる（8000枚で数秒〜十数秒）
         pairs = []
         hs = [e[1] for e in entries]
@@ -374,6 +406,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, list_images(q.get("folder", "")))
             if u.path == "/api/favs":
                 return self.send(200, list_favs())
+            if u.path == "/api/hashes":
+                return self.send(200, folder_hashes(q.get("folder", "")))
             if u.path == "/api/similar":
                 return self.send(200, similar(q.get("folder", ""), int(q.get("th", 8)), q.get("refresh") == "1"))
             if u.path == "/api/dupes":
