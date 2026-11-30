@@ -210,10 +210,11 @@ const api = async (url, body) => {
   if (!r.ok) throw new Error(j.error || r.status);
   return j;
 };
-const img = (p) => "/img?p=" + encodeURIComponent(p);
+// v（ファイルの版）を付けるとブラウザが覚えておける → 先読みが効いて切り替えが速い
+const img = (p, v) => "/img?p=" + encodeURIComponent(p) + (v ? "&v=" + v : "");
 const isVid = (p) => /\.(mp4|m4v|mov|webm|mkv|avi|wmv|flv|mpe?g|3gp)$/i.test(p);
 // 画像なら <img>、動画なら <video>
-const media = (p, vattr = 'controls preload="metadata"') => isVid(p) ? `<video src="${img(p)}" ${vattr} playsinline></video>` : `<img src="${img(p)}" alt="">`;
+const media = (p, vattr = 'controls preload="metadata"', v) => isVid(p) ? `<video src="${img(p, v)}" ${vattr} playsinline></video>` : `<img src="${img(p, v)}" alt="">`;
 // 再生できない形式（avi など）は案内を出す。移動・削除はふつうにできる
 function watchVideos(root) {
   root.querySelectorAll("video").forEach((v) => v.addEventListener("error", () => {
@@ -353,11 +354,11 @@ function render() {
       <div class="pane"><img src="${img(it.keep)}"><div class="cap"><b>A で削除</b>（${info(it.keepWh, it.keepSize)}）<br>${esc(it.keep)}</div></div>
       <div class="pane"><img src="${img(it.path)}"><div class="cap"><b>D で削除</b>（${info(it.wh, it.size)}）<br>${esc(it.path)}</div></div>`;
   } else {
-    v.innerHTML = `${media(it.path, "controls autoplay loop")}<button id="star" class="${it.fav ? "on" : ""}" title="お気に入り (L)">${it.fav ? "★" : "☆"}</button>`;
+    v.innerHTML = `${media(it.path, "controls autoplay loop", it.v)}<button id="star" class="${it.fav ? "on" : ""}" title="お気に入り (L)">${it.fav ? "★" : "☆"}</button>`;
   }
   watchVideos(v);
   // 先読み（画像だけ）
-  for (const k of [1, 2, -1]) { const n = items[idx + k]; if (n && !isVid(n.path)) new Image().src = img(n.path); }
+  for (const k of [1, 2, -1]) { const n = items[(idx + k + items.length) % items.length]; if (n && !isVid(n.path)) new Image().src = img(n.path, n.v); }
   renderSlots();
 }
 
@@ -671,7 +672,7 @@ function renderGrid() {
   const scroll = g.scrollTop;
   g.innerHTML = ord.list.map((it, i) => `
     <div class="cell ${ord.sel.has(it.path) ? "sel" : ""}" draggable="true" data-i="${i}" title="${esc(it.name)}（ダブルクリックで拡大）">
-      ${isVid(it.path) ? `<video src="${img(it.path)}#t=0.5" preload="metadata" muted playsinline></video><span class="vd">▶ 動画</span>` : `<img src="${img(it.path)}" loading="lazy" decoding="async" alt="">`}
+      ${isVid(it.path) ? `<video src="${img(it.path, it.v)}#t=0.5" preload="metadata" muted playsinline></video><span class="vd">▶ 動画</span>` : `<img src="${img(it.path, it.v)}" loading="lazy" decoding="async" alt="">`}
       <span class="no">${i + 1}</span>${it.fav ? `<span class="fv">★</span>` : ""}
       <div class="nm">${esc(it.name)}</div>
     </div>`).join("");
@@ -769,7 +770,8 @@ $("view").addEventListener("click", (e) => {
 });
 $("view").addEventListener("dblclick", (e) => {
   const c = mode === "order" && e.target.closest(".cell"); if (!c) return;
-  $("zoom").innerHTML = media(ord.list[+c.dataset.i].path, "controls autoplay loop"); watchVideos($("zoom")); $("zoom").classList.add("open");
+  const zi = ord.list[+c.dataset.i];
+  $("zoom").innerHTML = media(zi.path, "controls autoplay loop", zi.v); watchVideos($("zoom")); $("zoom").classList.add("open");
 });
 const closeZoom = () => { $("zoom").classList.remove("open"); $("zoom").innerHTML = ""; };
 $("zoom").addEventListener("click", (e) => { if (e.target.tagName !== "VIDEO") closeZoom(); });

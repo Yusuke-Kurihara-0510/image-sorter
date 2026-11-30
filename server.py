@@ -90,8 +90,13 @@ def list_favs():
             if os.path.splitext(f)[1].lower() in MEDIA and not f.startswith(".") and is_fav(p):
                 st = os.stat(p)
                 out.append({"path": rel(p), "name": f, "size": st.st_size, "mtime": st.st_mtime,
-                            "btime": getattr(st, "st_birthtime", st.st_mtime), "fav": True})
+                            "btime": getattr(st, "st_birthtime", st.st_mtime), "fav": True, "v": ver(st)})
     return out
+
+
+def ver(st):
+    """ファイルの版。中身が変わる（更新・入れ替え）と変わる"""
+    return f"{st.st_ino:x}-{st.st_mtime_ns:x}-{st.st_size:x}"
 
 
 def is_skipped_dir(path):
@@ -156,7 +161,7 @@ def list_images(folder):
         if os.path.isfile(p) and os.path.splitext(name)[1].lower() in MEDIA and not name.startswith("."):
             st = os.stat(p)
             items.append({"path": rel(p), "name": name, "size": st.st_size, "mtime": st.st_mtime,
-                          "btime": getattr(st, "st_birthtime", st.st_mtime), "fav": is_fav(p)})
+                          "btime": getattr(st, "st_birthtime", st.st_mtime), "fav": is_fav(p), "v": ver(st)})
     items.sort(key=lambda x: natural_key(x["name"]))
     return items
 
@@ -398,9 +403,16 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_file(self, p):
-        """ファイルを少しずつ送る。動画のシーク（Range）にも対応"""
-        size = os.path.getsize(p)
+    def send_file(self, p, versioned=False):
+        """ファイルを少しずつ送る。動画のシーク（Range）にも対応。
+        URL に版(v)が付いていればブラウザに覚えさせて、先読みした画像をそのまま使えるようにする"""
+        st = os.stat(p)
+        size, etag = st.st_size, f'"{ver(st)}"'
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.end_headers()
+            return
         start, end, code = 0, size - 1, 200
         m = re.match(r"bytes=(\d*)-(\d*)$", self.headers.get("Range", ""))
         if m and (m.group(1) or m.group(2)):
@@ -420,7 +432,8 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mimetypes.guess_type(p)[0] or "application/octet-stream")
         self.send_header("Content-Length", str(end - start + 1))
         self.send_header("Accept-Ranges", "bytes")
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", "private, max-age=86400" if versioned else "no-cache")
         if code == 206:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.end_headers()
@@ -457,7 +470,7 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/api/dupes":
                 return self.send(200, find_dupes(q.get("folder", "")))
             if u.path == "/img":
-                return self.send_file(safe(q["p"]))
+                return self.send_file(safe(q["p"]), "v" in q)
         except FileNotFoundError:
             return self.send(404, {"error": "見つからない"})
         except Exception as e:
